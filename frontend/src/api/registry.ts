@@ -165,7 +165,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'GET',
     path: '/api/documents/{id}/versions/{versionId}',
     status: 'available',
-    note: '返回版本 DTO，包括 fileObjectId、SHA256、大小、原文件名和状态。',
+    note: '返回版本 DTO，包括 fileObjectId、sha256、mediaType、大小、原文件名、status、errorCode、errorMessage、activatedAt。',
     usedBy: ['文档管理']
   },
   {
@@ -174,7 +174,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'POST',
     path: '/api/documents/{id}/versions',
     status: 'available',
-    note: '请求 {fileObjectId,originalFilename}；成功 201，状态为 UPLOADED，版本号由后端生成。',
+    note: '请求 {fileObjectId,originalFilename}；成功 201，状态为 UPLOADED，版本号由后端生成，同时登记处理任务，解析/切片/索引由 Worker 异步完成。',
     usedBy: ['文档管理']
   },
   {
@@ -191,8 +191,8 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     name: '按文档分页查切片',
     method: 'GET',
     path: '/api/documents/{id}/chunks',
-    status: 'pending',
-    note: '当前切片视图基于 POST /api/vector/search 的真实结果，缺少按文档遍历与分页能力。',
+    status: 'available',
+    note: '查询参数 knowledgeBaseId 必填，versionId 可选（默认活动版本，无活动版本时取最新版本），page 从 1 起、size 1..100。返回 {items,total,page,size,documentId,documentVersionId,versionNo,versionStatus,embeddingProfileId,errorCode,errorMessage}；items[] 含 indexStatus（INDEXED/PENDING/FAILED/DELETED/DISABLED/NONE）。',
     usedBy: ['切片管理']
   },
   {
@@ -200,8 +200,17 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     name: '删除 / 停用切片',
     method: 'DELETE',
     path: '/api/chunks/{id}',
-    status: 'pending',
-    note: '待开发。',
+    status: 'available',
+    note: '查询参数 knowledgeBaseId 必填。先让索引失效再删向量点，最后清理文本行；被历史引用（citation）的切片只删索引、保留正文。返回 {id,indexRemoved,chunkRowDeleted,retainedForCitations,cleanupScheduled}；向量点未确认删除时 cleanupScheduled=true 并登记异步清理任务。',
+    usedBy: ['切片管理']
+  },
+  {
+    key: 'chunk.reindex',
+    name: '重新索引单个切片',
+    method: 'POST',
+    path: '/api/chunks/{id}/reindex',
+    status: 'available',
+    note: '查询参数 knowledgeBaseId 必填；成功 202 返回 {status:"queued"}。只登记 INDEX_CHUNK 任务，由 Worker 重新 embedding，实际写入是异步的。',
     usedBy: ['切片管理']
   },
   {

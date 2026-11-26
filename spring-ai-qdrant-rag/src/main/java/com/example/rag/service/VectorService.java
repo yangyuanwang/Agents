@@ -13,7 +13,8 @@ import java.util.*;
 public class VectorService {
     private static final Logger log = LoggerFactory.getLogger(VectorService.class);
     private final VectorStore vectorStore;
-    public VectorService(VectorStore vectorStore) { this.vectorStore = vectorStore; }
+    private final RetrievalGate retrievalGate;
+    public VectorService(VectorStore vectorStore, RetrievalGate retrievalGate) { this.vectorStore = vectorStore; this.retrievalGate = retrievalGate; }
 
     public void add(VectorAddRequest request) {
         // tenantId、category 与 content 一起写入 Qdrant Payload，供检索过滤与返回。
@@ -28,8 +29,10 @@ public class VectorService {
         // FilterExpression 使用 Spring AI 官方过滤 DSL，租户条件在 Qdrant 端执行。
         SearchRequest search = SearchRequest.builder().query(request.query()).topK(request.topK())
                 .filterExpression("tenantId == '" + escape(request.tenantId()) + "'").build();
-        return vectorStore.similaritySearch(search).stream()
+        List<VectorSearchResult> candidates = vectorStore.similaritySearch(search).stream()
                 .map(doc -> new VectorSearchResult(doc.getId(), doc.getText(), doc.getScore() == null ? 0 : doc.getScore(), doc.getMetadata())).toList();
+        // Qdrant 过滤不是删除门禁：候选结果再回 MySQL 复核文档/版本/索引状态（一致性分析 C3）。
+        return retrievalGate.filter(candidates).hits();
     }
     private String escape(String value) { return value.replace("\\", "\\\\").replace("'", "\\'"); }
 }

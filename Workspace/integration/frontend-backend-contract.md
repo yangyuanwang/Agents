@@ -23,15 +23,15 @@
 | Dashboard | `/dashboard` | Health、Info；预留 dashboard.stats；执行真实 vector.search 自检 | 健康信息真实；统计待开发 |
 | AI 对话 | `/chat` | vector.search 引用检索；预留 chat.stream、conversation CRUD | 生成接口待开发；会话保存在浏览器 localStorage |
 | 知识库 | `/knowledge` | knowledge-bases CRUD；列表使用 `tenantId` 查询分页 DTO | 列表真实请求；创建 API 请求字段尚未与后端对齐 |
-| 文档 | `/document` | knowledge-bases 列表、files 上传、documents CRUD、versions | 使用真实知识库选择、文档列表/分页/详情/修改/删除和版本接口；保留 vector.add |
-| 切片 | `/document/chunks` | vector.search；按文档分页、删除切片预留 | 展示真实检索结果；不能视作完整切片目录 |
+| 文档 | `/document` | knowledge-bases 列表、files 上传、documents CRUD、versions | 使用真实知识库选择、文档列表/分页/详情/修改/删除和版本接口；创建版本即登记处理任务，Worker 处理成功后才允许激活；保留 vector.add |
+| 切片 | `/document/chunks` | knowledge-bases/documents 下拉选择、chunk.list/delete/reindex、vector.search | 上半区是按文档的真实切片目录（分页、索引状态、删除、重索引），下半区保留检索核对；不再依赖相似度结果反推切片 |
 | 评估 | `/evaluation` | vector.search 真实检索 + 前端命中判定；evaluations 预留 | 检索命中率/MRR可由真实检索算出；LLM评测及历史待开发；用例存本地 |
 | 用户 | `/system/users` | users CRUD 预留 | 待开发 |
 | 租户 | `/system/tenants` | tenants CRUD 预留；vector.search tenantId 过滤实验 | 租户实体管理待开发；当前开发身份由共享 Store 接收真实 UUID，初始为空 |
 
 ## 3. 已实现接口清单
 
-`registry.ts` 当前登记的可用接口共 18 项：
+`registry.ts` 当前登记的可用接口共 21 项：
 
 | Key | 方法与路径 | 前端调用 | 当前后端证据/行为 |
 | --- | --- | --- | --- |
@@ -42,7 +42,10 @@
 | `knowledge.list/create/update/delete` | `/api/knowledge-bases` | `api/knowledge.ts`、Knowledge 页面、Document 页面 | 见第 10 节。列表与创建都使用共享 Pinia Store 中的开发期 tenant/creator UUID |
 | `file.upload`（registry key 仍为 `document.upload`） | `POST /api/files/upload` | `api/document.ts`、Document 页面 | multipart `knowledgeBaseId`、`file`；成功 201 返回 FileObject DTO。返回标识字段为 `id`，前端将它传为版本请求的 `fileObjectId` |
 | `document.list/create/detail/update/delete` | `/api/documents` | `api/document.ts`、Document 页面 | 列表分页信封 `{items,total,page,size}`；详情/修改/删除带 `knowledgeBaseId` 查询参数 |
-| `document.version.create/list/detail/activate` | `/api/documents/{id}/versions`、`/active-version` | `api/document.ts`、Document 页面 | 版本 DTO 字段见第 10 节；创建状态 `UPLOADED`；只有 `COMPLETED` 可切换活动版本 |
+| `document.version.create/list/detail/activate` | `/api/documents/{id}/versions`、`/active-version` | `api/document.ts`、Document 页面 | 版本 DTO 字段见第 10 节；创建状态 `UPLOADED`，创建同时登记处理任务；只有 `COMPLETED` 可切换活动版本 |
+| `chunk.list` | `GET /api/documents/{id}/chunks` | `api/document.ts`、Chunk 页面 | `ChunkController`/`ChunkService`：按文档分页读取 MySQL `chunk`，附带当前 embedding profile 下的 `indexStatus`；见第 10 节 |
+| `chunk.delete` | `DELETE /api/chunks/{id}` | `api/document.ts`、Chunk 页面 | 先置索引失效，再删 Qdrant 点，最后清理文本行；被 citation 引用的切片保留正文，返回 200 + 结果体而非 204 |
+| `chunk.reindex` | `POST /api/chunks/{id}/reindex` | `api/document.ts`、Chunk 页面 | 只登记 `INDEX_CHUNK` 任务，返回 202 `{id,status:"queued"}`，实际 embedding 由 Worker 异步执行 |
 
 需注意：registry 中 `vector.add` 的注释称四字段均 `@NotBlank`，实际 DTO 确认如此。后端验证失败与统一异常处理的具体状态码/错误体应以 `ApiExceptionHandler` 实际实现为准，不应把“未实现接口”处理成参数错误。
 
@@ -54,13 +57,12 @@
 | --- | --- | --- |
 | `chat.stream` | POST `/api/chat/stream`（SSE） | AI 对话 |
 | `conversation.list` | GET `/api/conversations` | AI 对话 |
-| `chunk.list/delete` | GET `/api/documents/{id}/chunks`、DELETE `/api/chunks/{id}` | 切片 |
 | `evaluation.run/list` | POST/GET `/api/evaluations` | 评估 |
 | `dashboard.stats` | GET `/api/dashboard/stats` | Dashboard |
 | `tenant.list/create/delete` | GET/POST `/api/tenants`、DELETE `/api/tenants/{id}` | 租户 |
 | `user.list/create/delete` | GET/POST `/api/users`、DELETE `/api/users/{id}` | 用户 |
 
-文档与知识库接口已从待开发清单移至已实现清单；其余表项仍为前端预留接口。
+文档、知识库与切片接口已从待开发清单移至已实现清单；其余表项仍为前端预留接口。
 
 ## 5. 请求与响应数据规范
 
@@ -85,7 +87,7 @@
 
 `types/vector.ts` 与上述字段相符。Health 类型只声明可选 `status/groups/components`，允许 Spring Boot 输出实际健康细节。
 
-KnowledgeBase、Document、DocumentVersion、FileObject 的实际 HTTP DTO 见第 10 节。`Conversation`、`EvaluationCase/Result`、`Tenant`、`AppUser` 仍是前端本地/预留类型，不代表后端已有同名接口。前端泛型不会运行时校验响应 JSON。
+KnowledgeBase、Document、DocumentVersion、FileObject、Chunk 的实际 HTTP DTO 见第 10 节。`Conversation`、`EvaluationCase/Result`、`Tenant`、`AppUser` 仍是前端本地/预留类型，不代表后端已有同名接口。前端泛型不会运行时校验响应 JSON。
 
 ## 7. SSE 交互规范
 
@@ -109,8 +111,8 @@ KnowledgeBase、Document、DocumentVersion、FileObject 的实际 HTTP DTO 见�
 以下是基于页面依赖的建议，不是已批准的产品路线：
 
 1. 基础 DTO、错误响应和健康信息已实现；知识库接口已实现，认证前 tenantId 仍为开发输入。
-2. KnowledgeBase、FileObject、Document、DocumentVersion 元数据接口已实现；文件解析、处理 Worker 和文档向量化未因此实现。
-3. 按文档分页列出切片及删除/停用能力仍待开发，让切片管理不再依赖相似度检索结果。
+2. KnowledgeBase、FileObject、Document、DocumentVersion 元数据接口已实现；解析→切片→向量索引链路由 `processing_task` + `DocumentProcessingWorker` 落地，参数与一致性策略见 ADR-015/ADR-016（Proposed，待压测复核）。
+3. 按文档分页列出切片、删除/停用与重新索引已实现，切片管理不再依赖相似度检索结果；检索侧以 MySQL `chunk_vector.index_status=INDEXED` 为门禁。
 4. 对话生成 SSE，再接会话持久化与历史；确认引用结构与结束/错误事件。
 5. 评估任务与历史；Dashboard 统计依赖前述真实业务数据。
 6. 用户、租户 CRUD 与认证授权需按已确认安全决策实施，不能仅凭当前前端页面推导权限模型。
@@ -141,7 +143,7 @@ KnowledgeBase、Document、DocumentVersion、FileObject 的实际 HTTP DTO 见�
 | `GET /api/documents?knowledgeBaseId={uuid}&page=1&size=20&keyword=` | knowledgeBaseId 必填；page 默认 1 且 ≥1；size 默认 20 且 1–100；keyword 可选 | 200 `{items,total,page,size}`，按更新时间倒序 |
 | `GET /api/documents/{id}?knowledgeBaseId={uuid}` | path ID 与 knowledgeBaseId | 200 `DocumentResponse` |
 | `PUT /api/documents/{id}?knowledgeBaseId={uuid}` | JSON `{displayName}`；非空且最多 255 字符 | 200 更新后的 `DocumentResponse` |
-| `DELETE /api/documents/{id}?knowledgeBaseId={uuid}` | path ID 与 knowledgeBaseId | 204；逻辑删除，已删除/不存在/知识库不匹配为 404 |
+| `DELETE /api/documents/{id}?knowledgeBaseId={uuid}` | path ID 与 knowledgeBaseId | 204；逻辑删除，已删除/不存在/知识库不匹配为 404。同时登记 `DELETE_DOCUMENT_INDEX` 任务，检索门禁立即生效、向量点异步清理 |
 
 `DocumentResponse` 字段：`{id,tenantId,knowledgeBaseId,displayName,status,activeVersionId,versionCount,activeVersion,createdAt,updatedAt}`。当前创建状态为 `ACTIVE`；删除后设置 `DELETED`，但普通查询不再返回该记录。列表页响应的活动版本可为空。
 
@@ -154,7 +156,25 @@ KnowledgeBase、Document、DocumentVersion、FileObject 的实际 HTTP DTO 见�
 | `GET /api/documents/{id}/versions/{versionId}` | 无 | 200 单个版本 DTO |
 | `PUT /api/documents/{id}/active-version` | JSON `{versionId}`，必填 | 200 更新后的 `DocumentResponse` |
 
-`DocumentVersionResponse` 字段：`{id,documentId,versionNo,fileObjectId,sha256,mediaType,byteSize,originalFilename,status,createdAt,activatedAt}`。版本号由后端生成；新版本初始状态为 `UPLOADED`。只有 `COMPLETED` 版本允许设为活动版本，否则返回 409。`activatedAt` 为空时序列化为 JSON `null`（Jackson null inclusion 配置若变化，前端类型应同步）。
+`DocumentVersionResponse` 字段：`{id,documentId,versionNo,fileObjectId,sha256,mediaType,byteSize,originalFilename,status,createdAt,activatedAt,errorCode,errorMessage}`。版本号由后端生成；新版本初始状态为 `UPLOADED`，同时登记一条 `PROCESS_DOCUMENT_VERSION` 处理任务（幂等：同类型同资源只保留一条未完成任务）。Worker 领取后置 `PROCESSING`，成功置 `COMPLETED`，不可恢复错误置 `FAILED` 并写入 `errorCode/errorMessage`（如 `FILE_MISSING`、`UNSUPPORTED_MEDIA_TYPE`、`NO_TEXT_LAYER`、`NOT_UTF8`、`TEXT_TOO_LARGE`、`CHUNK_LIMIT_EXCEEDED`、`PARSE_FAILED`）；`CANCELLED` 目前只在类型里预留，没有取消入口。只有 `COMPLETED` 版本允许设为活动版本，否则返回 409。`activatedAt`、`errorCode`、`errorMessage` 为空时序列化为 JSON `null`（Jackson null inclusion 配置若变化，前端类型应同步）。
+
+处理链路依赖 `app.processing.enabled=true` 与 `DocumentProcessingWorker` 的 `@Scheduled` 轮询；关闭 Worker 时版本会停在 `UPLOADED`，此时激活必然 409，切片目录仍可读（回退到最新版本）。
+
+### Chunk API（已实现并通过真实 MySQL HTTP 集成测试）
+
+| 方法与路径 | 请求 | 成功响应 |
+| --- | --- | --- |
+| `GET /api/documents/{id}/chunks?knowledgeBaseId={uuid}&versionId={uuid}&page=1&size=20` | knowledgeBaseId 必填；versionId 可选；page ≥1 默认 1，size 1–100 默认 20 | 200 `ChunkPageResponse` |
+| `DELETE /api/chunks/{id}?knowledgeBaseId={uuid}` | path 切片 ID 与 knowledgeBaseId | 200 `ChunkDeleteResponse`（刻意不返回 204） |
+| `POST /api/chunks/{id}/reindex?knowledgeBaseId={uuid}` | path 切片 ID 与 knowledgeBaseId | 202 `{id,status:"queued"}` |
+
+- `ChunkPageResponse`：`{items,total,page,size,documentId,documentVersionId,versionNo,versionStatus,embeddingProfileId,errorCode,errorMessage}`。`versionId` 省略时按「活动版本 → 最新版本」选择并回显实际使用的版本，因此处理失败（尚未激活）也能查看已落库的切片；文档没有任何版本时返回 `total=0` 且 `errorCode="NO_VERSION"`。文档不存在、knowledgeBaseId 不匹配、文档已逻辑删除或 versionId 不属于该文档均为 404。
+- `ChunkResponse`：`{id,documentId,documentVersionId,chunkIndex,content,tokenCount,contentSha256,metadata,indexStatus,createdAt}`。`contentSha256` 是 64 位小写十六进制；`metadata` 是解析后的对象（含 `strategy`、`startChar`、`endChar` 等），非法 JSON 返回 `null` 而不阻塞列表。
+- `indexStatus` 取自当前知识库生效 embedding profile 下的 `chunk_vector` 行：`INDEXED | PENDING | FAILED | DELETED | DISABLED | NONE`，`NONE` 表示该切片没有索引记录。知识库尚未绑定 profile（从未成功处理过版本）时整页都是 `NONE`。
+- `ChunkDeleteResponse`：`{id,indexRemoved,chunkRowDeleted,retainedForCitations,cleanupScheduled}`。删除顺序是先让索引状态失效（检索立刻停止命中），再删 Qdrant 点，最后清理文本行；被 `citation` 引用的切片只停用索引、保留正文，此时 `chunkRowDeleted=false`、`retainedForCitations>0`。Qdrant 未确认删除时 `indexRemoved=false`、`cleanupScheduled=true`，同时登记 `DELETE_CHUNK_INDEX` 任务由 Worker 重试。
+- `chunk.reindex` 只登记 `INDEX_CHUNK` 任务，不同步调用 embedding，前端需提示“稍后刷新查看状态”。
+- 切片 ID 由 `UUID.nameUUIDFromBytes(documentVersionId + "#" + chunkIndex)` 确定性生成，且等于 Qdrant 点 ID，因此重复处理不会产生第二份切片。
+- 检索侧 `POST /api/vector/search` 现在经过 `RetrievalGate`：以 MySQL 为准丢弃 `INDEX_NOT_READY`、`CHUNK_MISSING`、`VERSION_UNAVAILABLE`、`NOT_ACTIVE_VERSION`、`DOCUMENT_DELETED`，Qdrant 残留点不会回流到结果；没有 chunk 关联的旧 `/api/vector/add` 点保持透传，不会被误删。
 
 ### 当前前端字段差异
 
@@ -162,11 +182,14 @@ KnowledgeBase、Document、DocumentVersion、FileObject 的实际 HTTP DTO 见�
 - Store 不再默认使用 `default`。当前开发库查询到的租户/用户记录均带有 `doc-version-it-*` 集成测试标识，没有专用开发身份；因此 Store 初始为空，不能把测试 fixture 设成永久默认身份。租户 CRUD/发现接口仍不存在。
 - KnowledgeBase `description` 前端类型为 `string | null`，与后端允许空值一致；创建/编辑空描述时发送 `null`。
 - `DocumentVersionResponse.originalFilename` 前端类型为 `string | null`，与后端允许 null 一致。
-- 前端版本状态类型包含 `ACTIVE | UPLOADED | PROCESSING | COMPLETED | FAILED`；当前服务创建文档的状态是 `ACTIVE`，新版本是 `UPLOADED`，激活校验 `COMPLETED`。DTO 使用 String，未实现解析 Worker 的其他状态实际产生行为尚未验证。
+- 前端版本状态类型包含 `ACTIVE | UPLOADED | PROCESSING | COMPLETED | FAILED | CANCELLED | DELETED`；文档记录状态是 `ACTIVE`/`DELETED`，新版本是 `UPLOADED → PROCESSING → COMPLETED/FAILED`，激活校验 `COMPLETED`。`CANCELLED` 尚无产生路径。DTO 用 String 传输，前端不校验大小写。
+- `ChunkListView.vue` 已改为真实接口页：知识库/文档下拉来自 `knowledge.list`、`document.list`，切片表格来自 `chunk.list`，删除/重索引调用 `chunk.delete`、`chunk.reindex`，页面不再渲染 `PendingNotice`；下半区保留原有的向量检索核对视图。前端 `document.ts` 新增 `ChunkRecord/ChunkPage/ChunkDeleteResult/ChunkIndexStatus` 类型，与后端 DTO 一一对应。
+- 切片接口失败时页面按 `ApiError` 展示消息，而不是当成待开发；这三个接口已不返回 404/405/415/501 来表示“未实现”。
+- 切片正文的物理删除时机：未被引用时 `chunk` 行与 `chunk_vector` 行会一起删掉，此时检索门禁给出的拒绝原因是 `CHUNK_MISSING` 而不是 `DELETED`，排查时不要按“状态行一定保留”来推断。
 - `ApiExceptionHandler` 将 `MissingServletRequestParameterException`、`MissingServletRequestPartException`、`MethodArgumentNotValidException`、`ConstraintViolationException`、`HttpMessageNotReadableException` 统一映射为 HTTP 400 `{timestamp,error:"请求参数校验失败"}`；数据库与系统异常仍走通用 500，不伪装成参数错误。
 
 - 保持 `/api` 路径前缀、HTTP method 与 camelCase 字段一致；注意前端 Axios baseURL 已是 `/api`，API 函数通常只写相对路径。
-- 保持 vector.add 的 201、响应 `{id,status}` 和四字段校验；search 返回数组且 topK 范围 1–100。租户过滤当前发生于 Qdrant 查询侧，不能只在前端过滤。
+- 保持 vector.add 的 201、响应 `{id,status}` 和四字段校验；search 返回数组且 topK 范围 1–100。租户过滤发生于 Qdrant 查询侧，不能只在前端过滤；此外 `RetrievalGate` 会在服务端按 MySQL 复核并可能减少返回条数，因此 `results.length` 可能小于 topK 甚至为 0，页面文案不能假设「有向量点就有结果」。
 - 前端将 404/405/415/501 统一判为“待开发”。后端真实业务错误不应滥用这些状态码，否则 UI 会误报为待开发；参数校验和服务错误需保持统一错误体。
 - Spring Health 默认只承诺 status；当前配置开放 details。不要让页面依赖不稳定的内部组件字段，后端配置变化需同步校验 Dashboard。
 - KnowledgeBase 与 Document 列表均使用 page 从 1 开始的 `{items,total,page,size}`；其他分页接口仍需在开发前明确结构。

@@ -1,10 +1,10 @@
 # 架构落地阶段与任务路线
 
-本计划以 13 份 Accepted ADR 为目标基线；Accepted 表示已确认，不表示实施完成。未决事项必须按 ADR 标为 PENDING，不能由开发自行填补。当前代码实现状态见 [`../architecture/README.md`](../architecture/README.md)。
+本计划以 Accepted ADR（当前 ADR-001 至 ADR-014）为目标基线；Accepted 表示已确认，不表示实施完成。ADR-015/ADR-016 是实现过程中按推荐值落地的 **Proposed** 记录，需复核后才转 Accepted。未决事项必须按 ADR 标为 PENDING，不能由开发自行填补。当前代码实现状态见 [`../architecture/README.md`](../architecture/README.md)。
 
 ## 阶段 0：决策与架构基线（文档已完成）
 
-- ADR-001 至 ADR-013 已正式整理为 Accepted。
+- ADR-001 至 ADR-013 已正式整理为 Accepted，ADR-014（MySQL UUID 字符存储）为 Accepted；ADR-015/016 处于 Proposed。
 - 一致性分析 C1-C5 已协调为实现约束或保留 PENDING，详见 [`../architecture/consistency-analysis.md`](../architecture/consistency-analysis.md)。
 - 数据库文档仍是逻辑模型草案，不是最终 ER/DDL。
 
@@ -24,17 +24,19 @@
 
 ## 阶段 3：文件、文档版本和任务
 
-- 实现本地文件适配器及受控对象 key；文档 API/版本状态和 MySQL ProcessingTask。
-- 实现 Worker 定时领取、lease/恢复、幂等及受控重试。
-- 处理 SHA-256 复用、引用关系、物理清理时机前需关闭 ADR-005 PENDING。
-- 区分 Document 资源状态、DocumentVersion 产物状态和 ProcessingTask 执行状态；具体枚举转移需评审。
+- 实现本地文件适配器及受控对象 key；文档 API/版本状态和 MySQL ProcessingTask。 ✅ 已实现（`LocalFileStorage`、`/api/files/upload`、documents/versions API、`processing_task`）。
+- 实现 Worker 定时领取、lease/恢复、幂等及受控重试。 ✅ 已实现（`DocumentProcessingWorker` + 租约 SQL；参数为 ADR-016 待复核建议值）。
+- 处理失败后的重试与人工重索引已可用（`POST /api/chunks/{id}/reindex`、任务重放幂等）；⚠️ 取消入口、超时抢占后的告警与人工补偿仍缺。
+- 前置：SHA-256 复用、引用关系、物理清理时机前需关闭 ADR-005 PENDING。
+- 区分 Document 资源状态、DocumentVersion 产物状态和 ProcessingTask 执行状态；✅ 代码已按三层落值，⚠️ 枚举转移需评审（ADR-015/016 为 Proposed）。
 
 ## 阶段 4：解析、切片和 Qdrant 索引
 
-- 实现 PDF/DOCX/TXT/Markdown 解析、Chunk 文本持久化和 Embedding Profile index。
-- 按 Profile 写入 Collection，记录 point/index 状态；新版验证后切 active，失败保留旧版本。
-- 使 Document 逻辑删除后检索立即过滤，再异步清理 Qdrant/文件并重试对账。
-- 前置：ChunkVector 逻辑持久化形态、Profile 字段及迁移期间增量同步 PENDING。
+- ✅ 实现 PDF/DOCX/TXT/Markdown 解析（PDFBox 3.0.7 / POI 5.5.1 / 严格 UTF-8）、Chunk 文本持久化（MySQL `chunk`）和 `chunk_vector` 索引状态；Embedding Profile 记录目前只有指向 `knowledge_base` 的默认 SYSTEM profile。
+- ⚠️ 按 Profile 写入独立 Collection：未实现，配置只支持一个 Collection，指向其他 Collection 的 profile 会被 `PROFILE_COLLECTION_UNSUPPORTED` 拒绝；新版验证后切 active、失败保留旧版本已实现。
+- ✅ Document/Chunk 逻辑删除后检索立即过滤（`RetrievalGate`），再异步清理 Qdrant/文件并重试对账（`DELETE_CHUNK_INDEX`/`DELETE_DOCUMENT_INDEX` 任务）。
+- ✅ 前端切片目录页接入 `chunk.list`/`chunk.delete`/`chunk.reindex`。
+- 待办：解析与切片参数的压测复核（ADR-015）、租约/批量/并发取值复核（ADR-016）、ChunkVector 逻辑持久化形态与 Profile 迁移增量同步仍 PENDING。
 
 ## 阶段 5：Chat/RAG、Citation 与 SSE
 

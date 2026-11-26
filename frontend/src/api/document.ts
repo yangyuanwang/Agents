@@ -1,6 +1,9 @@
 import { request } from './http'
 
-export type DocumentStatus = 'ACTIVE' | 'UPLOADED' | 'PROCESSING' | 'COMPLETED' | 'FAILED'
+export type DocumentStatus = 'ACTIVE' | 'UPLOADED' | 'PROCESSING' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'DELETED'
+
+/** 切片在向量库中的索引状态，检索门禁只放行 INDEXED。 */
+export type ChunkIndexStatus = 'INDEXED' | 'PENDING' | 'FAILED' | 'DELETED' | 'DISABLED' | 'NONE'
 
 export interface DocumentVersion {
   id: string
@@ -14,6 +17,8 @@ export interface DocumentVersion {
   status: DocumentStatus
   createdAt: string
   activatedAt?: string | null
+  errorCode?: string | null
+  errorMessage?: string | null
 }
 
 export interface DocumentRecord {
@@ -112,4 +117,72 @@ export function createDocumentVersion(
 
 export function setActiveDocumentVersion(documentId: string, versionId: string): Promise<DocumentRecord> {
   return request<DocumentRecord>({ method: 'put', url: `/documents/${documentId}/active-version`, data: { versionId }, silent: true })
+}
+
+export interface ChunkRecord {
+  id: string
+  documentId: string
+  documentVersionId: string
+  chunkIndex: number
+  content: string
+  tokenCount: number | null
+  contentSha256: string | null
+  metadata: Record<string, unknown> | null
+  indexStatus: ChunkIndexStatus
+  createdAt: string
+}
+
+export interface ChunkPage {
+  items: ChunkRecord[]
+  total: number
+  page: number
+  size: number
+  documentId: string
+  documentVersionId: string | null
+  versionNo: number | null
+  versionStatus: DocumentStatus | null
+  embeddingProfileId: string | null
+  errorCode?: string | null
+  errorMessage?: string | null
+}
+
+export interface ChunkDeleteResult {
+  id: string
+  indexRemoved: boolean
+  chunkRowDeleted: boolean
+  retainedForCitations: number
+  cleanupScheduled: boolean
+}
+
+/**
+ * 按文档分页读取切片。versionId 省略时后端取活动版本，没有活动版本则取最新版本，
+ * 因此处理失败（还没激活）也能看到已经落库的切片。
+ */
+export function listChunks(params: {
+  documentId: string
+  knowledgeBaseId: string
+  versionId?: string
+  page: number
+  size: number
+}): Promise<ChunkPage> {
+  return request<ChunkPage>({
+    method: 'get',
+    url: `/documents/${params.documentId}/chunks`,
+    params: {
+      knowledgeBaseId: params.knowledgeBaseId,
+      versionId: params.versionId,
+      page: params.page,
+      size: params.size
+    },
+    silent: true
+  })
+}
+
+export function deleteChunk(chunkId: string, knowledgeBaseId: string): Promise<ChunkDeleteResult> {
+  return request<ChunkDeleteResult>({ method: 'delete', url: `/chunks/${chunkId}`, params: { knowledgeBaseId }, silent: true })
+}
+
+/** 只登记重索引任务（202），实际 embedding 是 Worker 异步做的。 */
+export function reindexChunk(chunkId: string, knowledgeBaseId: string): Promise<{ id: string; status: string }> {
+  return request<{ id: string; status: string }>({ method: 'post', url: `/chunks/${chunkId}/reindex`, params: { knowledgeBaseId }, silent: true })
 }

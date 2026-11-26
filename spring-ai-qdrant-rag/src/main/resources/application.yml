@@ -10,9 +10,10 @@
 #      会一直是空 —— 这是前端 Dashboard「后端与数据链路」面板能不能出数据的开关。
 #   3. 新增 management.info.env.enabled + info.* 自定义键，让 GET /actuator/info 不再返回 {}。
 #   4. 新增 spring.profiles.active 默认值。没有这一行，下面 ollama / openai 两段 profile 配置不会生效。
-#   5. 新增 multipart 上限，与前端「文档管理」页 20MB 拦截对齐（上传接口本身仍待后端实现）。
+#   5. multipart 上限与前端「文档管理」页 20MB 拦截对齐（POST /api/files/upload 已实现并读取该值）。
 #   6. 补注释：Qdrant 维度与集合的关系、连 Dify 那套 Qdrant 的坑、Ollama 需要先起服务并拉模型、
-#      CORS 为什么不在这里配、以及前端预留的接口路径清单。
+#      CORS 为什么不在这里配、以及前端预留的接口路径清单（见文件末尾备忘）。
+#   7. 新增 app.processing 段落：解析→切片→向量索引的 Worker 与切片参数（ADR-015/016，建议值待复核）。
 #
 # 所有值都可以用环境变量覆盖，命令行示例（Windows PowerShell）：
 #   $env:QDRANT_HOST="127.0.0.1"; $env:QDRANT_GRPC_PORT="6334"; mvn spring-boot:run
@@ -30,6 +31,30 @@ app:
     cleanup:
       retry-interval-ms: ${FILE_CLEANUP_RETRY_INTERVAL_MS:300000}
       batch-size: ${FILE_CLEANUP_BATCH_SIZE:100}
+  # 解析→切片→向量索引链路（ADR-015/ADR-016）。默认值是首轮实现建议值，未压测，需复核。
+  processing:
+    enabled: ${PROCESSING_ENABLED:true}
+    poll-interval-ms: ${PROCESSING_POLL_INTERVAL_MS:5000}
+    claim-batch-size: ${PROCESSING_CLAIM_BATCH_SIZE:5}
+    concurrency: ${PROCESSING_CONCURRENCY:2}
+    lease-seconds: ${PROCESSING_LEASE_SECONDS:120}
+    max-attempts: ${PROCESSING_MAX_ATTEMPTS:3}
+    retry-backoff-ms: ${PROCESSING_RETRY_BACKOFF_MS:30000}
+    parsing:
+      max-text-characters: ${PROCESSING_MAX_TEXT_CHARACTERS:2000000}
+    chunk:
+      target-characters: ${CHUNK_TARGET_CHARACTERS:1200}
+      overlap-characters: ${CHUNK_OVERLAP_CHARACTERS:150}
+      max-characters: ${CHUNK_MAX_CHARACTERS:4000}
+      characters-per-token: ${CHUNK_CHARACTERS_PER_TOKEN:4}
+      max-chunks-per-version: ${CHUNK_MAX_PER_VERSION:5000}
+    profile:
+      # 默认复用已有的模型/集合环境变量，避免 embedding_profile 记录与真实 VectorStore 配置各写各的。
+      collection-name: ${QDRANT_COLLECTION:knowledge_base}
+      provider: ${EMBEDDING_PROVIDER:ollama}
+      model-name: ${OLLAMA_EMBEDDING_MODEL:nomic-embed-text}
+      dimensions: ${EMBEDDING_DIMENSIONS:768}
+      distance-metric: ${EMBEDDING_DISTANCE_METRIC:COSINE}
 
 spring:
   application:
@@ -39,7 +64,8 @@ spring:
     active: ${SPRING_PROFILES_ACTIVE:ollama}
   servlet:
     multipart:
-      # 预留：后端实现 POST /api/documents/upload 时生效。前端已在浏览器侧拦到 20MB。
+      # POST /api/files/upload 读取该上限；app.file.max-size-bytes 是业务侧的二次校验（20MiB）。
+      # 前端已在浏览器侧拦到 20MB，两边任一收紧都会得到 413/提示。
       max-file-size: ${MULTIPART_MAX_FILE_SIZE:20MB}
       max-request-size: ${MULTIPART_MAX_REQUEST_SIZE:25MB}
   flyway:
@@ -203,19 +229,31 @@ spring:
 #   POST /api/vector/add      -> 201 {id, status:"stored"}，id/content/tenantId/category 全 @NotBlank；
 #                                id 必须是 UUID（Qdrant point id 限制，前端 DocumentView 已用 newUuid 生成）
 #   POST /api/vector/search   -> [{id, content, score, metadata}]，topK 限 1..100，
-#                                VectorService 拼 filterExpression "tenantId == '...'"
+#                                VectorService 拼 filterExpression "tenantId == '...'"，
+#                                再由 RetrievalGate 以 MySQL 为准丢弃失效/非活动/已删除的切片点
 #   GET  /actuator/health     -> 需要 show-details: always 才带 components
 #   GET  /actuator/info       -> 需要 management.info.env.enabled
+#   /api/knowledge-bases（CRUD）、/api/files/upload、/api/files/{id}、
+#   /api/documents（CRUD + 分页）、/api/documents/{id}/versions（list/detail/create）、
+#   /api/documents/{id}/active-version
+#   GET    /api/documents/{id}/chunks?knowledgeBaseId&versionId&page&size
+#          -> 200 {items,total,page,size,documentId,documentVersionId,versionNo,versionStatus,
+#                  embeddingProfileId,errorCode,errorMessage}；page 从 1 起、size 1..100，
+#                  items[].indexStatus = INDEXED|PENDING|FAILED|DELETED|DISABLED|NONE
+#   DELETE /api/chunks/{id}?knowledgeBaseId -> 200 {id,indexRemoved,chunkRowDeleted,
+#                  retainedForCitations,cleanupScheduled}（刻意不是 204，前端要区分「物理删除」与「仅停用索引」）
+#   POST   /api/chunks/{id}/reindex?knowledgeBaseId -> 202 {id,status:"queued"}，异步由本文件
+#                  app.processing 段落里的 Worker 执行
 #
 # 前端已预留、后端实现后把 registry.ts 对应 status 改成 available 即可：
 #   POST /api/chat/stream（SSE，前端用 fetch+ReadableStream 读，能带 JSON body；
 #                         事件格式 event:/data: + 空行分隔，结束要有 done 标记）
-#   GET/POST/PUT/DELETE /api/conversations、/api/knowledge-bases、/api/documents、
-#   /api/documents/{id}/chunks、/api/chunks/{id}、/api/evaluations、
+#   GET/POST/PUT/DELETE /api/conversations、/api/evaluations、
 #   /api/dashboard/stats、/api/tenants、/api/users
 #
 # 错误体格式已由 common/ApiExceptionHandler 固定，前端按它解析：
 #   400 -> {timestamp, error:"请求参数校验失败"}
 #   500 -> {timestamp, error:"服务处理失败", message}
 #   未实现路径 -> 404，前端识别为「待开发」而不是加载失败
+#   业务资源不存在同样是 404（切片/文档/版本），接入页面已用 silent 模式自行展示消息
 # =============================================================================
