@@ -230,7 +230,8 @@ spring:
 #                                id 必须是 UUID（Qdrant point id 限制，前端 DocumentView 已用 newUuid 生成）
 #   POST /api/vector/search   -> [{id, content, score, metadata}]，topK 限 1..100，
 #                                VectorService 拼 filterExpression "tenantId == '...'"，
-#                                再由 RetrievalGate 以 MySQL 为准丢弃失效/非活动/已删除的切片点
+#                                再由 RetrievalGate 以 MySQL 为准丢弃切片缺失/索引未就绪/版本不可用/已删除的切片点；
+#                                「非活动版本」只在文档已设 active_version_id 时才判定，未激活过的文档仍放行其已索引版本
 #   GET  /actuator/health     -> 需要 show-details: always 才带 components
 #   GET  /actuator/info       -> 需要 management.info.env.enabled
 #   /api/knowledge-bases（CRUD）、/api/files/upload、/api/files/{id}、

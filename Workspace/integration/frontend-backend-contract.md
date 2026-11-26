@@ -174,7 +174,7 @@ KnowledgeBase、Document、DocumentVersion、FileObject、Chunk 的实际 HTTP D
 - `ChunkDeleteResponse`：`{id,indexRemoved,chunkRowDeleted,retainedForCitations,cleanupScheduled}`。删除顺序是先让索引状态失效（检索立刻停止命中），再删 Qdrant 点，最后清理文本行；被 `citation` 引用的切片只停用索引、保留正文，此时 `chunkRowDeleted=false`、`retainedForCitations>0`。Qdrant 未确认删除时 `indexRemoved=false`、`cleanupScheduled=true`，同时登记 `DELETE_CHUNK_INDEX` 任务由 Worker 重试。
 - `chunk.reindex` 只登记 `INDEX_CHUNK` 任务，不同步调用 embedding，前端需提示“稍后刷新查看状态”。
 - 切片 ID 由 `UUID.nameUUIDFromBytes(documentVersionId + "#" + chunkIndex)` 确定性生成，且等于 Qdrant 点 ID，因此重复处理不会产生第二份切片。
-- 检索侧 `POST /api/vector/search` 现在经过 `RetrievalGate`：以 MySQL 为准丢弃 `INDEX_NOT_READY`、`CHUNK_MISSING`、`VERSION_UNAVAILABLE`、`NOT_ACTIVE_VERSION`、`DOCUMENT_DELETED`，Qdrant 残留点不会回流到结果；没有 chunk 关联的旧 `/api/vector/add` 点保持透传，不会被误删。
+- 检索侧 `POST /api/vector/search` 现在经过 `RetrievalGate`：以 MySQL 为准丢弃 `INDEX_NOT_READY`、`CHUNK_MISSING`、`VERSION_UNAVAILABLE`、`NOT_ACTIVE_VERSION`、`DOCUMENT_DELETED`，Qdrant 残留点不会回流到结果；没有 chunk 关联的旧 `/api/vector/add` 点保持透传，不会被误删。注意 `NOT_ACTIVE_VERSION` 仅在文档已设置 `active_version_id` 时才判定，从未激活过的文档其已索引版本仍会出现在结果里；前端「检索门禁」文案里的「活动版本」应按此口径理解。
 
 ### 当前前端字段差异
 

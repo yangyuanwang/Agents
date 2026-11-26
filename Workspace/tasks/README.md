@@ -38,6 +38,20 @@
 - ✅ 前端切片目录页接入 `chunk.list`/`chunk.delete`/`chunk.reindex`。
 - 待办：解析与切片参数的压测复核（ADR-015）、租约/批量/并发取值复核（ADR-016）、ChunkVector 逻辑持久化形态与 Profile 迁移增量同步仍 PENDING。
 
+### 阶段 4 真实链路运行验证（2026-11-26，非压测）
+
+以下证据全部来自本机运行中的后端（8080）、真实 Qdrant 与 MySQL，未使用 `@MockBean`，只覆盖单文档单版本路径：
+
+- 浏览器上传：`frontend` 文档管理页选择 2795 字节中文 Markdown，`POST /api/files/upload → 201`，页面回显 FileObject `f9e89ff3-07d9-45a0-86d8-2f7f00c9fccb`；MySQL `file_object.storage_key=f4/f4374f5e-a6fb-43e6-a2a1-a88757d87bda`、`storage_status=AVAILABLE`、`byte_size=2795`，`sha256` 与本地文件一致；磁盘副本存在，`data/files/.staging` 为空。
+- 处理链路：新建文档 `e2f4ceb6-0343-4bfe-9978-6dbd4a673c70` → 建版本 `e09b6e04-66be-46f4-becc-d1822e1ca095`（`POST .../versions → 201`）→ 任务 `8d32b638-...`（`PROCESS_DOCUMENT_VERSION`）在 22:18:28.381~22:18:33.207 内 `SUCCEEDED`/`stage=INDEXING_DONE`/`attempt_count=1` → 版本 `COMPLETED` → `chunk 386ce72b-d3cf-3148-90f8-8c06e1a2ae00`（`token_count=271`，与 1085 字符 < 目标 1200 相符）→ `chunk_vector.index_status=INDEXED`（profile `9aea8333-29c6-41b8-8d53-edfbb907861d`）→ Qdrant 点存在，payload 含 13 个键（`chunkId`/`documentVersionId`/`embeddingProfileId`/`indexStatus` 等）。
+- 活动版本切换：切片目录页版本列显示「当前」，网络日志 `PUT /api/documents/{id}/active-version → 200`，MySQL `document.active_version_id` 与 `document_version.activated_at=2026-11-26 22:21:16.999` 同步写入（历史上恒为 409 的缺陷在真实前端已不复现）。
+- 检索：`POST /api/vector/search`（tenant `08357c29-e97f-11f1-bc17-7a8bab0699b9`，query「泵体振动合格标准」）返回 5 条，该切片排名第 2、score 0.586759，`metadata.chunkId` 与 MySQL 主键一致。
+- 删除门禁：切片页删除该切片后，MySQL `chunk`/`chunk_vector` 均 0 行（未被 `citation` 引用走物理删除），Qdrant 点 REST 读取返回 404、集合点数 9→8，再次检索不再出现该 ID；未登记 `DELETE_CHUNK_INDEX` 说明删除已同步确认（`cleanupScheduled=false`）。
+- 文档删除：`DELETE /api/documents/{id} →` 列表即时只剩其他文档，`document.status=DELETED`、`deleted_at=22:24:24.149`，任务 `6207056b-...`（`DELETE_DOCUMENT_INDEX`）3.5 秒内 `SUCCEEDED`。
+- 重试证据（用户既有 PDF，版本 `4fd9e095-...`）：任务 `2d1abf27-...` 最终 `SUCCEEDED` 且 `attempt_count=2 / max_attempts=3`，证明首次失败后租约到期重放成功；但 `checkpoint` 为空、成功态不保留首错原因，排障只能靠日志——属可观测性缺口，待 ADR-016 复核时一并决定。
+- 未验证/残留：`FileObject` 仍为 `AVAILABLE` 且磁盘副本保留（文档删除不触发物理清理，对账逻辑本就未实现）；`document_version` 在文档删除后仍为 `COMPLETED`、`retired_at` 为空；DOCX/PDF 表格顺序、并发 Worker 抢占、Qdrant 不可用时的重试与真实多 Collection 路由均未验证。
+
+
 ## 阶段 5：Chat/RAG、Citation 与 SSE
 
 - 会话和消息持久化，访问时重验 tenant/user/KB 权限。

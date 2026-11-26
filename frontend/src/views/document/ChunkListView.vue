@@ -45,6 +45,10 @@ const catalogError = ref('')
 const busyChunkId = ref('')
 
 const hasCatalog = computed(() => chunks.value.length > 0)
+/** 已选文档却没有切片（处理未完成或最后一个切片已删除）与「还没选文档」是两种情况，提示要区分开。 */
+const emptyCatalogHint = computed(() => documentId.value
+  ? `该文档的当前版本 v${chunkMeta.versionNo ?? '-'}（${chunkMeta.versionStatus || 'UNKNOWN'}）没有可用切片：可能尚未处理完成，或最后一个切片已被删除。`
+  : '选择一个文档即可浏览它的切片；文档需要先上传版本并由 Worker 处理完成')
 /** 未索引/失败的切片不会出现在检索结果里，这里给出解释而不是让用户以为「没数据」。 */
 const notIndexedCount = computed(() => chunks.value.filter((item) => item.indexStatus !== 'INDEXED').length)
 
@@ -123,7 +127,7 @@ async function loadChunks() {
 async function removeChunk(row: ChunkRecord) {
   try {
     await ElMessageBox.confirm(
-      `删除切片 #${row.chunkIndex} 会立即让它从检索结果中消失（索引状态置为 DELETED）。未被历史引用时正文一并物理删除。`,
+      `删除切片 #${row.chunkIndex} 会立即让它从检索结果中消失：未被历史引用时，切片正文与索引记录一并物理删除；被历史回答引用时只把索引状态置为 DELETED、保留正文。`,
       '确认删除切片',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
     )
@@ -347,7 +351,7 @@ onMounted(loadKnowledgeBases)
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-else-if="!catalogLoading" description="选择一个文档即可浏览它的切片；文档需要先上传版本并由 Worker 处理完成" />
+      <el-empty v-else-if="!catalogLoading" :description="emptyCatalogHint" />
 
       <div v-if="chunkTotal > chunkSize" class="chunk-pager">
         <el-pagination

@@ -4,7 +4,7 @@
 
 ## 架构
 
-`VectorController` 接收 DTO，`VectorService` 组装 Spring AI `Document` 并调用 `VectorStore`，Spring AI 将内容交给 EmbeddingModel 生成向量并写入 Qdrant。查询时由 EmbeddingModel 向量化 query，Qdrant 执行近邻搜索及 Payload 条件过滤；返回前再由 `RetrievalGate` 用 MySQL 复核（切片存在、`chunk_vector.index_status=INDEXED`、属于活动版本、文档未删除），不合规的残留在结果里不会出现。当前阶段不实现 RAG Prompt/Chat 问答。
+`VectorController` 接收 DTO，`VectorService` 组装 Spring AI `Document` 并调用 `VectorStore`，Spring AI 将内容交给 EmbeddingModel 生成向量并写入 Qdrant。查询时由 EmbeddingModel 向量化 query，Qdrant 执行近邻搜索及 Payload 条件过滤；返回前再由 `RetrievalGate` 用 MySQL 复核（切片存在、版本可用、文档未删除、`chunk_vector.index_status=INDEXED`，且当文档已设 `active_version_id` 时只放行该活动版本），不合规的残留在结果里不会出现。当前阶段不实现 RAG Prompt/Chat 问答。
 
 文档入库是一条异步链路：`POST /api/files/upload` 建立 FileObject → `POST /api/documents/{id}/versions` 建立版本并登记 `processing_task` → `DocumentProcessingWorker`（`@Scheduled` 轮询 + 租约）领取后依次执行 PDFBox/POI/严格 UTF-8 解析、`ChunkPlanningService` 切片（文本入 MySQL `chunk`）、embedding 写入 Qdrant 并记录 `chunk_vector` → 版本置 `COMPLETED`，此后才允许 `PUT /api/documents/{id}/active-version`。切片 ID 由版本 ID 与序号确定性派生，等于 Qdrant point ID，重复处理幂等。参数与一致性策略见 `../Workspace/decisions/ADR-015-parsing-and-chunking.md`、`ADR-016-processing-task-lease.md`（Proposed，待复核）。
 
@@ -105,7 +105,7 @@ Worker 由 `app.processing.enabled` 控制，关闭后任务停留在 `QUEUED`�
 - **搜索为空**：检查写入是否成功、租户 ID 是否一致、collection 名是否一致。
 - **端口冲突**：调整 compose 映射及 `QDRANT_GRPC_PORT`/`QDRANT_HOST`。
 - **版本一直是 UPLOADED**：Worker 未开启或 `processing_task` 未被领取。确认 `app.processing.enabled=true`、`processing_task.status` 与 `available_at`/`lease_expires_at`；失败原因看 `document_version.errorCode/errorMessage` 和 `processing_task.error_*`。
-- **检索查不到已入库的切片**：以 MySQL 为准，`GET /api/documents/{id}/chunks` 的 `indexStatus` 非 `INDEXED`、版本不是活动版本、或文档已逻辑删除都会被 `RetrievalGate` 丢弃；Qdrant 里残留点不会回流。
+- **检索查不到已入库的切片**：以 MySQL 为准，`GET /api/documents/{id}/chunks` 的 `indexStatus` 非 `INDEXED`、文档已逻辑删除、版本已删除/取消，或文档已设活动版本而命中的不是它，都会被 `RetrievalGate` 丢弃；Qdrant 里残留点不会回流。反过来，从未激活过版本的文档其已索引切片仍会被检索到——激活只影响「多版本之间选哪个」，不是「能不能检索」的开关。
 - **删除切片后仍能在 Qdrant 看到点**：索引状态已先置 `DELETED`，检索立即停；点删除未确认时会登记 `DELETE_CHUNK_INDEX` 异步重试，属预期行为。
 
 ## 范围
@@ -113,10 +113,10 @@ Worker 由 `app.processing.enabled` 控制，关闭后任务停留在 `QUEUED`�
 ### 持久化基础设施约定
 
 - Entity 以部署的 MySQL DDL 为准；每表独立字段，不强行继承同一公共字段基类。
-- UUID 主键由应用生成，统一使用 `UuidBinaryTypeHandler` 转换 RFC 4122 network-order `BINARY(16)`。
+- UUID 主键由应用生成，统一由 `UuidCharTypeHandler`（`mybatis-plus.type-handlers-package` 全局注册）以 RFC 4122 规范化 36 位文本读写 MySQL `CHAR(36)`（ADR-014；`V3__UuidChar36` 负责从早期 `BINARY(16)` 迁移）。SHA-256 仍走 `Sha256BinaryTypeHandler` 存 `BINARY(32)`。
 - 普通表 Mapper 使用 MyBatis-Plus `BaseMapper`；ChunkVector 使用复合键专用 Mapper 方法，不调用单列 `selectById`。
 - 分页使用 `MyBatisPlusInterceptor`；写入/更新使用 Spring `@Transactional`。调用方 tenantId 不可信，业务 Repository 必须从认证上下文取得租户范围并在查询条件中显式约束。
 - Flyway 对现有非空 schema 自动 baseline 为版本 1，`clean` 禁用；后续结构变化新增版本迁移，不使用 schema auto-update。
 
-已完成 Qdrant VectorStore、Embedding 写入/相似度搜索、Payload tenant filter、MySQL 持久层基础设施，以及知识库/文件/文档/版本 API 与「解析 → 切片 → 索引 → 激活」处理流水线和切片管理接口。尚未实现用户/租户/知识库业务授权服务、动态租户授权、按 Embedding Profile 的多 Collection 路由与迁移、FileObject 物理清理对账、Chat/Citation 写入、评估、审计配额和认证授权。`DocumentProcessingIntegrationTest`、`ChunkPlanningServiceTest`、`DocumentParsingServiceTest` 在本机 MySQL 验证（Qdrant 以 `@MockBean VectorStore` 替代，避免测试依赖外部服务）；原向量 add/search 功能需 Qdrant 在线才能验证。
+已完成 Qdrant VectorStore、Embedding 写入/相似度搜索、Payload tenant filter、MySQL 持久层基础设施，以及知识库/文件/文档/版本 API 与「解析 → 切片 → 索引 → 激活」处理流水线和切片管理接口。尚未实现用户/租户/知识库业务授权服务、动态租户授权、按 Embedding Profile 的多 Collection 路由与迁移、FileObject 物理清理对账、Chat/Citation 写入、评估、审计配额和认证授权。`DocumentProcessingIntegrationTest`、`ChunkPlanningServiceTest`、`DocumentParsingServiceTest` 在本机 MySQL 验证（仅 `DocumentProcessingIntegrationTest` 以 `@MockBean VectorStore` 替代 Qdrant，避免测试依赖外部服务），`QdrantVectorStoreRealIntegrationTest` 打真实 Qdrant。测试通过不等于业务链路验收：真实 Worker→Qdrant 的端到端证据（浏览器上传 → 处理 → 激活 → 检索 → 删除门禁，含 IDs 与时间戳）记录在 `../Workspace/tasks/README.md` 阶段 4「真实链路运行验证」。
 

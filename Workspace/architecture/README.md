@@ -90,7 +90,7 @@ ADR-009 列出的阶段名是处理流水线阶段基线；不应全部塞进同
 
 Document 逻辑删除生效后，新的检索响应必须立即排除该 Document 的 Chunk，不得等待 Qdrant 异步物理删除。MySQL 与 Qdrant 没有共同事务；实现必须以权威业务删除/active-version 状态进行服务端检索门禁，并以幂等重试清理 Qdrant。使用 MySQL 后过滤、权威 active 集合或其他等效方法属于实现选择；ADR 已确认的语义不能被异步清理窗口削弱。历史 Citation 展示/删除保留细则 PENDING。
 
-当前实现采用「检索后过滤」：`RetrievalGate` 用点 ID 批查 `chunk`/`chunk_vector`/`document_version`/`document`，丢弃 `INDEX_NOT_READY`、`CHUNK_MISSING`、`VERSION_UNAVAILABLE`、`NOT_ACTIVE_VERSION`、`DOCUMENT_DELETED`，只放行活动版本且 `index_status=INDEXED` 的切片；删除切片时先置 `DELETED` 再删点，点删除未确认则登记 `DELETE_CHUNK_INDEX` 重试。该门禁尚无认证/授权参与，`tenantId` 仍是客户端输入。
+当前实现采用「检索后过滤」：`RetrievalGate` 用点 ID 批查 `chunk`/`chunk_vector`/`document_version`/`document`，丢弃 `INDEX_NOT_READY`、`CHUNK_MISSING`、`VERSION_UNAVAILABLE`、`NOT_ACTIVE_VERSION`、`DOCUMENT_DELETED`。逐条判定顺序是：没有 `chunkId` 的旧手工点直接透传；`chunk` 行不存在 → `CHUNK_MISSING`；`document_version` 行不存在或状态为 `DELETED/CANCELLED` → `VERSION_UNAVAILABLE`；文档不存在、`deleted_at` 非空或 `status=DELETED` → `DOCUMENT_DELETED`；`chunk_vector.index_status` 不是 `INDEXED`（含缺行）→ `INDEX_NOT_READY`；**仅当文档已设置 `active_version_id`** 且命中版本不是它时才判 `NOT_ACTIVE_VERSION`。也就是说「活动版本」只在文档已激活过版本时才是门禁条件，从未激活过的文档仍会放行它已索引的版本——这与 ADR-006/ADR-012「只检索活动版本」的目标语义存在缺口，已登记为待确认策略，不是已确认行为。删除切片时先置 `DELETED` 再删点，点删除未确认则登记 `DELETE_CHUNK_INDEX` 重试。该门禁尚无认证/授权参与，`tenantId` 仍是客户端输入。
 
 ## 6. 目标 RAG 流程（尚未实现的部分标记）
 
