@@ -1,26 +1,38 @@
 package com.example.rag.service;
 
-import com.example.rag.dto.*;
+import com.example.rag.dto.VectorAddRequest;
+import com.example.rag.dto.VectorSearchRequest;
+import com.example.rag.dto.VectorSearchResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.stereotype.Service;
-import java.util.*;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 @Service
 public class VectorService {
     private static final Logger log = LoggerFactory.getLogger(VectorService.class);
     private final VectorStore vectorStore;
     private final RetrievalGate retrievalGate;
-    public VectorService(VectorStore vectorStore, RetrievalGate retrievalGate) { this.vectorStore = vectorStore; this.retrievalGate = retrievalGate; }
 
-    /** tenantId 由调用方从 JWT Principal 传入，不再来自请求体（ADR-002/003）。 */
+    public VectorService(VectorStore vectorStore, RetrievalGate retrievalGate) {
+        this.vectorStore = vectorStore;
+        this.retrievalGate = retrievalGate;
+    }
+
+    /**
+     * tenantId 由调用方从 JWT Principal 传入，不再来自请求体（ADR-002/003）。
+     */
     public void add(VectorAddRequest request, java.util.UUID tenantId) {
         // tenantId、category 与 content 一起写入 Qdrant Payload，供检索过滤与返回。
         Map<String, Object> metadata = new HashMap<>();
-        metadata.put("tenantId", tenantId.toString()); metadata.put("category", request.category());
+        metadata.put("tenantId", tenantId.toString());
+        metadata.put("category", request.category());
         Document document = Document.builder().id(request.id()).text(request.content()).metadata(metadata).build();
         vectorStore.add(List.of(document));
         log.info("向量写入成功 id={}, tenantId={}, category={}", request.id(), tenantId, request.category());
@@ -52,5 +64,8 @@ public class VectorService {
                 .map(doc -> new VectorSearchResult(doc.getId(), doc.getText(), doc.getScore() == null ? 0 : doc.getScore(), doc.getMetadata())).toList();
         return retrievalGate.filter(candidates).hits();
     }
-    private String escape(String value) { return value.replace("\\", "\\\\").replace("'", "\\'"); }
+
+    private String escape(String value) {
+        return value.replace("\\", "\\\\").replace("'", "\\'");
+    }
 }

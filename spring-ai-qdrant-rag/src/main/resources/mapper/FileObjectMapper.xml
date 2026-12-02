@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.rag.persistence.mapper.FileObjectMapper">
+  <select id="selectByIdForUpdate" resultType="com.example.rag.persistence.entity.FileObjectEntity">
+    SELECT * FROM file_object WHERE id = #{id} FOR UPDATE
+  </select>
+  <select id="countLinkedToKnowledgeBase" resultType="int">
+    SELECT COUNT(*) FROM document d JOIN document_version dv ON dv.document_id=d.id AND dv.tenant_id=d.tenant_id
+    WHERE d.knowledge_base_id=#{knowledgeBaseId} AND d.tenant_id=#{tenantId} AND d.deleted_at IS NULL AND dv.source_file_id=#{fileId}
+  </select>
+  <select id="countVersionReferences" resultType="int">
+    SELECT COUNT(*) FROM document_version WHERE tenant_id=#{tenantId} AND source_file_id=#{fileId}
+  </select>
+  <update id="markDeleting">UPDATE file_object SET storage_status='DELETING',updated_at=#{updatedAt} WHERE id=#{id} AND storage_status='AVAILABLE'</update>
+  <update id="markDeleted">UPDATE file_object SET storage_status='DELETED',deleted_at=#{deletedAt},updated_at=#{deletedAt} WHERE id=#{id}</update>
+  <update id="touch">UPDATE file_object SET updated_at=#{updatedAt} WHERE id=#{id}</update>
+  <select id="findExpiredDeleting" resultType="java.util.UUID">
+    SELECT id FROM file_object WHERE storage_status='DELETING' AND updated_at&lt;=#{cutoff} ORDER BY updated_at LIMIT #{limit}
+  </select>
+</mapper>
