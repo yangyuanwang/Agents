@@ -16,10 +16,10 @@ class QdrantVectorStoreRealIntegrationTest {
  @Autowired VectorService service;
  @Autowired VectorStore vectorStore;
  @Test void realQdrantAddAndTenantFilteredSearch(){
-  String id=UUID.randomUUID().toString(),tenant="qdrant-regression-"+UUID.randomUUID(),text="unique qdrant regression payload "+UUID.randomUUID();
+  String id=UUID.randomUUID().toString(),tenant=UUID.randomUUID().toString(),text="unique qdrant regression payload "+UUID.randomUUID();
   try {
-   service.add(new VectorAddRequest(id,text,tenant,"integration-test"));
-   var found=service.search(new VectorSearchRequest(text,tenant,10)).stream().filter(x->x.id().equals(id)).findFirst();
+   service.add(new VectorAddRequest(id,text,"integration-test"), UUID.fromString(tenant));
+   var found=service.search(new VectorSearchRequest(text,10), UUID.fromString(tenant)).stream().filter(x->x.id().equals(id)).findFirst();
    assertTrue(found.isPresent(),"newly written point must be returned by Qdrant search");
    assertEquals(text,found.get().content());assertEquals(tenant,found.get().metadata().get("tenantId"));assertEquals("integration-test",found.get().metadata().get("category"));
   } finally { vectorStore.delete(java.util.List.of(id)); }

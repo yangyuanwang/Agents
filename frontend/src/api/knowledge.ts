@@ -8,8 +8,8 @@ export interface KnowledgeBasePage {
   size: number
 }
 
-/** GET /api/knowledge-bases?tenantId=... returns the server page envelope. */
-export function listKnowledgeBases(params: { tenantId: string; page?: number; size?: number }): Promise<KnowledgeBasePage> {
+/** GET /api/knowledge-bases：OWNER/ADMIN 可见全租户 KB，MEMBER 仅见显式授权的 KB（ACL-01）。 */
+export function listKnowledgeBases(params: { page?: number; size?: number }): Promise<KnowledgeBasePage> {
   return request<KnowledgeBasePage>({
     method: 'get',
     url: '/knowledge-bases',
@@ -18,10 +18,8 @@ export function listKnowledgeBases(params: { tenantId: string; page?: number; si
   })
 }
 
-/** Development identity fields are required until authentication supplies them. */
+/** 创建 KB：租户/创建者从 JWT Principal 解析，创建者自动成为 KB_ADMIN（DR-07）。 */
 export interface KnowledgeBaseCreatePayload {
-  tenantId: string
-  createdBy: string
   name: string
   description: string | null
 }
@@ -30,7 +28,7 @@ export function createKnowledgeBase(payload: KnowledgeBaseCreatePayload): Promis
   return request<KnowledgeBase>({ method: 'post', url: '/knowledge-bases', data: payload, silent: true })
 }
 
-/** PUT /api/knowledge-bases/{id}. */
+/** PUT /api/knowledge-bases/{id}：需要 KB_ADMIN（或租户 OWNER/ADMIN）。 */
 export function updateKnowledgeBase(
   id: string,
   payload: { name: string; description: string | null }
@@ -38,7 +36,7 @@ export function updateKnowledgeBase(
   return request<KnowledgeBase>({ method: 'put', url: `/knowledge-bases/${id}`, data: payload, silent: true })
 }
 
-/** DELETE /api/knowledge-bases/{id}. */
+/** DELETE /api/knowledge-bases/{id}：需要 KB_ADMIN（或租户 OWNER/ADMIN）。 */
 export function deleteKnowledgeBase(id: string): Promise<void> {
   return request<void>({ method: 'delete', url: `/knowledge-bases/${id}`, silent: true })
 }

@@ -22,11 +22,14 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * 检索结果的服务端二次校验（一致性分析 C3 的「权威门禁」，ADR-012/ADR-016）。
+ * 检索结果的服务端二次校验（一致性分析 C3 的「权威门禁」，ADR-012/ADR-016；活动版本规则见 DR-12）。
  *
  * <p>Qdrant 的 payload filter 不是删除门禁：逻辑删除后向量点可能还没清掉。因此候选结果一律回到 MySQL
  * 复核文档、版本与索引状态，命中已删除/未索引的点就直接丢弃。历史手工写入的片段（{@code /api/vector/add}
  * 的 tenantId/category，没有 chunkId）不参与新模型，原样放行，避免把已有演示数据判成“没有结果”。</p>
+ *
+ * <p>活动版本（DR-12，APPROVED_PRODUCT_DECISION）：只检索活动版本；文档尚未激活任何版本
+ * （active_version_id IS NULL）时其已索引版本不再放行，检索返回零结果。</p>
  */
 @Service
 public class RetrievalGate {
@@ -144,7 +147,8 @@ public class RetrievalGate {
             return VERSION_UNAVAILABLE;
         }
         UUID activeId = document.getActiveVersionId();
-        if (activeId != null && !activeId.equals(version.getId())) return NOT_ACTIVE_VERSION;
+        // DR-12：只检索活动版本；从未激活过版本的文档（active_version_id IS NULL）同样拒绝
+        if (!version.getId().equals(activeId)) return NOT_ACTIVE_VERSION;
         return null;
     }
 

@@ -18,6 +18,15 @@ public class UserEntity {
     private String displayName;
     @TableField("status")
     private String status;
+    @TableField("force_password_change")
+    private Boolean forcePasswordChange;
+    @TableField("failed_login_count")
+    private Integer failedLoginCount;
+    @TableField("locked_until")
+    private LocalDateTime lockedUntil;
+    /** NULL 为普通用户；'SYSTEM_ADMIN' 为全局运维主体（DR-02/06）。 */
+    @TableField("system_role")
+    private String systemRole;
     @TableField("created_at")
     private LocalDateTime createdAt;
     @TableField("updated_at")
@@ -42,6 +51,18 @@ public class UserEntity {
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+
+    public Boolean getForcePasswordChange() { return forcePasswordChange; }
+    public void setForcePasswordChange(Boolean forcePasswordChange) { this.forcePasswordChange = forcePasswordChange; }
+
+    public Integer getFailedLoginCount() { return failedLoginCount; }
+    public void setFailedLoginCount(Integer failedLoginCount) { this.failedLoginCount = failedLoginCount; }
+
+    public LocalDateTime getLockedUntil() { return lockedUntil; }
+    public void setLockedUntil(LocalDateTime lockedUntil) { this.lockedUntil = lockedUntil; }
+
+    public String getSystemRole() { return systemRole; }
+    public void setSystemRole(String systemRole) { this.systemRole = systemRole; }
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }

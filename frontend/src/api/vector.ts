@@ -6,8 +6,8 @@ import type {
   VectorSearchResult
 } from '@/types/vector'
 
-/** POST /api/vector/add —— 后端已实现（VectorController#add）。 */
-export function addVector(payload: VectorAddRequest): Promise<VectorAddResponse> {
+/** POST /api/vector/add —— 仅租户 OWNER/ADMIN；tenantId 从 JWT Principal 解析。 */
+export function addVector(payload: Omit<VectorAddRequest, 'tenantId'>): Promise<VectorAddResponse> {
   return request<VectorAddResponse>({
     method: 'post',
     url: '/vector/add',
@@ -15,14 +15,13 @@ export function addVector(payload: VectorAddRequest): Promise<VectorAddResponse>
   })
 }
 
-/** POST /api/vector/search —— 后端已实现（VectorController#search）。 */
-export function searchVectors(payload: VectorSearchRequest): Promise<VectorSearchResult[]> {
+/** POST /api/vector/search —— 租户范围由服务端按 Principal 决定。 */
+export function searchVectors(payload: Omit<VectorSearchRequest, 'tenantId'>): Promise<VectorSearchResult[]> {
   return request<VectorSearchResult[]>({
     method: 'post',
     url: '/vector/search',
     data: {
       query: payload.query,
-      tenantId: payload.tenantId,
       // 后端 topK 受 @Min(1) @Max(100) 约束，越界会直接 400。
       topK: Math.min(100, Math.max(1, payload.topK))
     }

@@ -18,10 +18,11 @@
 ## 当前概况
 
 - 前端 Vue 管理界面包含 Dashboard、对话、知识库、文档/切片、评估、用户和租户页面；页面存在不等于后端已支持。
-- 后端 Spring Boot 3.5.7 + Spring AI 1.1.0，目前实现向量写入、带 tenantId metadata filter 的相似度检索及 Actuator health/info。
+- 后端 Spring Boot 3.5.7 + Spring AI 1.1.0，已实现向量检索、知识库/文件/文档/版本/切片管理、同步与异步文档处理、Chat/RAG 会话与 SSE 流，以及 Actuator health/info。
 - Qdrant 由 Docker Compose 提供，HTTP 6333、gRPC 6334，命名卷持久化。
-- MySQL 只有 JDBC 依赖和连接配置；未发现业务实体、Repository、DDL 或迁移。
-- 登录认证/授权是 Accepted 目标架构但当前代码未实现；权限细节中的开放项见 ADR。文档处理和 Chat/RAG 主流程也尚未实现。
+- MySQL `rag` 已由 Flyway 建立业务表，并通过 MyBatis-Plus Mapper 接入；结构以 `database/` 文档和迁移为准。
+- Chat 已实现会话创建/列表/详情、消息与 citation 持久化、真实 RAG 检索和 `message_start/delta/citation/done/error` SSE。侧栏历史仍为 localStorage，服务端会话删除及部分 ADR-008 PENDING 规则未实现。
+- 登录认证/授权是 Accepted 目标架构但当前代码未实现；请求中的 tenantId/userId 是开发期上下文，不能当作可信身份或生产级租户隔离。评估、用户/租户管理仍待开发。
 
 ## 维护原则
 

@@ -31,15 +31,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class FileObjectDatabaseFailureCompensationIntegrationTest {
  @MockBean VectorStore vectorStore;
  @Autowired MockMvc mvc; @Autowired JdbcTemplate jdbc; @Autowired UserMapper users; @Autowired TenantMapper tenants;
- @Autowired KnowledgeBaseMapper kbs; @Autowired SqlSession sqlSession; @Autowired FileStorageProperties properties;
+ @Autowired TenantMemberMapper tenantMembers; @Autowired KnowledgeBaseMapper kbs; @Autowired SqlSession sqlSession; @Autowired FileStorageProperties properties;
  @SpyBean FileObjectMapper fileMapper;
  UUID user,tenant,kb; String marker;
- @BeforeEach void createFixture(){marker="file-compensate-"+UUID.randomUUID();user=UUID.randomUUID();tenant=UUID.randomUUID();kb=UUID.randomUUID();LocalDateTime now=LocalDateTime.now();
+ @BeforeEach void createFixture(){com.example.rag.support.IntegrationTestCleanup.cleanByPrefix(jdbc,"file-compensate-");marker="file-compensate-"+UUID.randomUUID();user=UUID.randomUUID();tenant=UUID.randomUUID();kb=UUID.randomUUID();LocalDateTime now=LocalDateTime.now();
   UserEntity u=new UserEntity();u.setId(user);u.setUsername(marker);u.setEmail(marker+"@test.invalid");u.setPasswordHash("test");u.setDisplayName(marker);u.setStatus("ACTIVE");u.setCreatedAt(now);u.setUpdatedAt(now);users.insert(u);
   TenantEntity t=new TenantEntity();t.setId(tenant);t.setName(marker);t.setStatus("ACTIVE");t.setCreatedAt(now);t.setUpdatedAt(now);tenants.insert(t);
+  TenantMemberEntity m=new TenantMemberEntity();m.setId(UUID.randomUUID());m.setTenantId(tenant);m.setUserId(user);m.setRole("OWNER");m.setStatus("ACTIVE");m.setJoinedAt(now);m.setCreatedAt(now);m.setUpdatedAt(now);tenantMembers.insert(m);
   KnowledgeBaseEntity k=new KnowledgeBaseEntity();k.setId(kb);k.setTenantId(tenant);k.setName(marker);k.setStatus("ACTIVE");k.setCreatedBy(user);k.setCreatedAt(now);k.setUpdatedAt(now);kbs.insert(k);
+  com.example.rag.support.TestAuthSupport.useToken(user,tenant);
  }
- @AfterEach void cleanup() throws Exception {jdbc.update("DELETE FROM file_object WHERE tenant_id=?",bytes(tenant));jdbc.update("DELETE FROM knowledge_base WHERE id=?",bytes(kb));jdbc.update("DELETE FROM tenant WHERE id=?",bytes(tenant));jdbc.update("DELETE FROM `user` WHERE id=?",bytes(user));Path root=properties.getStorageRoot().toAbsolutePath().normalize();if(Files.exists(root))try(var walk=Files.walk(root)){for(Path p:walk.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}}
+ @AfterEach void cleanup() throws Exception {com.example.rag.support.TestAuthSupport.clear();jdbc.update("DELETE FROM file_object WHERE tenant_id=?",bytes(tenant));jdbc.update("DELETE FROM knowledge_base WHERE id=?",bytes(kb));jdbc.update("DELETE FROM tenant_member WHERE tenant_id=?",bytes(tenant));jdbc.update("DELETE FROM tenant WHERE id=?",bytes(tenant));jdbc.update("DELETE FROM `user` WHERE id=?",bytes(user));Path root=properties.getStorageRoot().toAbsolutePath().normalize();if(Files.exists(root))try(var walk=Files.walk(root)){for(Path p:walk.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}}
 
  @Test void publishedFileAndRealInsertAreRolledBackThenBothCopiesAreCompensated() throws Exception {
   // Seed an unrelated existing object through the real MySQL mapper and retain it as a safety sentinel.

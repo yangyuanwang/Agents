@@ -1,234 +1,271 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import PageHeader from '@/components/PageHeader.vue'
-import PendingNotice from '@/components/PendingNotice.vue'
-import { createTenant, deleteTenant, listTenants } from '@/api/system'
+import { systemApiBase as adminApiBase } from '@/api/system'
+import {
+  adminCreateTenant,
+  adminListTenants,
+  adminListUsers,
+  adminUpdateTenant,
+  inviteMember,
+  listMembers,
+  listMyTenants,
+  removeMember,
+  transferOwnership,
+  updateMemberRole
+} from '@/api/auth'
 import { isApiError } from '@/api/http'
-import { searchVectors } from '@/api/vector'
-import { useTenantStore } from '@/stores/tenant'
-import { formatScore } from '@/utils/format'
-import type { Tenant } from '@/types/domain'
+import { useAuthStore } from '@/stores/auth'
+import { ACCOUNT_STATUS_LABELS, MEMBERSHIP_STATUS_LABELS, statusLabel, statusTagType } from '@/utils/status'
+import type { AdminUserView, MemberView, Membership, TenantAdminView } from '@/types/domain'
 
-type LoadState = 'loading' | 'ready' | 'pending' | 'error'
+type LoadState = 'loading' | 'ready' | 'error'
 
-interface ProbeRow {
-  tenantId: string
-  query: string
-  hits: number
-  topScore: number | null
-  note: string
-}
-
-const tenant = useTenantStore()
+const auth = useAuthStore()
 
 const state = ref<LoadState>('loading')
-const tenants = ref<Tenant[]>([])
+const tenants = ref<TenantAdminView[]>([])
 const detail = ref('')
 
-const probe = reactive({ query: '安全', topK: 10 })
-const probing = ref(false)
-const probes = ref<ProbeRow[]>([])
-
-const form = reactive({ id: '', name: '' })
+// SYSTEM_ADMIN 新建租户
+const form = reactive({ name: '', slug: '', ownerUserId: '' })
 const saving = ref(false)
-const saveResult = ref<{ ok: boolean; text: string } | null>(null)
+// 首个 OWNER 候选（ADR-017：必选，杜绝无主租户）
+const ownerCandidates = ref<AdminUserView[]>([])
+const ownerLoading = ref(false)
+
+async function loadOwnerCandidates() {
+  ownerLoading.value = true
+  try {
+    const page = await adminListUsers({ page: 1, size: 100 })
+    ownerCandidates.value = page.items
+  } catch {
+    ownerCandidates.value = [] // 静默降级：页面本身 SYSTEM_ADMIN 专用，列表失败时仍展示空下拉
+  } finally {
+    ownerLoading.value = false
+  }
+}
+
+// 成员管理（OWNER/ADMIN）
+const myMemberships = ref<Membership[]>([])
+const manageTenantId = ref(auth.activeTenantId || '')
+const members = ref<MemberView[]>([])
+const membersLoading = ref(false)
+const inviteForm = reactive({ email: '', role: 'MEMBER' })
+const inviting = ref(false)
+const lastInvitation = ref<{ email: string; token: string } | null>(null)
+
+const canManage = computed(() => ['OWNER', 'ADMIN'].includes(auth.activeMembership?.role ?? ''))
 
 async function load() {
   state.value = 'loading'
   detail.value = ''
   try {
-    tenants.value = await listTenants()
-    state.value = 'ready'
-  } catch (error) {
-    if (isApiError(error) && error.pending) {
-      state.value = 'pending'
-      detail.value = `${error.status ?? '-'} ${error.message}`
-    } else {
-      state.value = 'error'
-      detail.value = isApiError(error) ? error.message : String(error)
+    const adminResult = await adminListTenants({ page: 1, size: 50 })
+    tenants.value = adminResult.items
+    try {
+      myMemberships.value = await listMyTenants()
+    } catch {
+      myMemberships.value = []
     }
+    state.value = 'ready'
+    if (!manageTenantId.value && myMemberships.value.length > 0) {
+      manageTenantId.value = myMemberships.value[0].tenantId
+    }
+    if (manageTenantId.value) {
+      await loadMembers()
+    }
+  } catch (error) {
+    state.value = 'error'
+    detail.value = isApiError(error) ? error.message : String(error)
     tenants.value = []
   }
 }
 
-/**
- * 真实的隔离验证：同一个 collection 下用不同 tenantId 各检索一次。
- * VectorService 会拼出 filterExpression "tenantId == '...'"，
- * 返回条数差异就是过滤生效的直接证据。
- */
-async function runProbe() {
-  if (!probe.query.trim()) {
-    ElMessage.warning('请填写探测用的查询文本')
-    return
+async function loadMembers() {
+  if (!manageTenantId.value) return
+  membersLoading.value = true
+  try {
+    members.value = await listMembers(manageTenantId.value)
+  } catch (error) {
+    members.value = []
+    ElMessage.error(isApiError(error) ? error.message : String(error))
+  } finally {
+    membersLoading.value = false
   }
-  const targets = Array.from(
-    new Set([tenant.tenantId, 'default', ...tenants.value.map((item) => item.id)].filter(Boolean))
-  )
-  probing.value = true
-  probes.value = []
-  for (const tenantId of targets) {
-    try {
-      const hits = await searchVectors({ query: probe.query.trim(), tenantId, topK: probe.topK })
-      probes.value.push({
-        tenantId,
-        query: probe.query.trim(),
-        hits: hits.length,
-        topScore: hits.length ? hits[0].score : null,
-        note: tenantId === tenant.tenantId ? '当前选中租户' : ''
-      })
-    } catch (error) {
-      probes.value.push({
-        tenantId,
-        query: probe.query.trim(),
-        hits: 0,
-        topScore: null,
-        note: isApiError(error) ? error.message : String(error)
-      })
-    }
-  }
-  probing.value = false
 }
 
 async function submit() {
-  if (!form.id.trim() || !form.name.trim()) {
-    ElMessage.warning('租户 ID 与名称都要填写')
+  if (!form.name.trim() || !form.slug.trim()) {
+    ElMessage.warning('租户名称与 slug 都要填写')
+    return
+  }
+  // 与后端 @Pattern 一致：^[a-z0-9][a-z0-9-]{0,99}$，提前给出具体提示而不是笼统的"请求参数校验失败"
+  if (!/^[a-z0-9][a-z0-9-]{0,99}$/.test(form.slug.trim())) {
+    ElMessage.warning('slug 仅允许小写字母/数字/连字符，且以字母或数字开头（如 chem-safety）')
+    return
+  }
+  if (!form.ownerUserId) {
+    ElMessage.warning('请选择首个 OWNER：不指定会产生无法管理的无主租户')
     return
   }
   saving.value = true
-  saveResult.value = null
   try {
-    await createTenant({ id: form.id.trim(), name: form.name.trim() })
-    saveResult.value = { ok: true, text: '创建成功。' }
+    await adminCreateTenant({
+      name: form.name.trim(),
+      slug: form.slug.trim(),
+      ownerUserId: form.ownerUserId
+    })
+    ElMessage.success('租户已创建')
+    form.name = ''
+    form.slug = ''
+    form.ownerUserId = ''
     await load()
   } catch (error) {
-    saveResult.value = {
-      ok: false,
-      text: isApiError(error)
-        ? `POST /api/tenants → ${error.status ?? '网络失败'}：${error.message}`
-        : String(error)
-    }
+    ElMessage.error(isApiError(error) ? error.message : String(error))
   } finally {
     saving.value = false
   }
 }
 
-async function removeTenant(row: Tenant) {
+async function toggleTenant(row: TenantAdminView) {
+  const next = row.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE'
   try {
-    await ElMessageBox.confirm(`删除租户 ${row.id}？该租户下的向量需要后端同步清理。`, '确认', { type: 'warning' })
+    await adminUpdateTenant(row.id, { status: next })
+    ElMessage.success(next === 'DISABLED' ? '已停用：全部业务读写被拒绝' : '已启用')
+    await load()
+  } catch (error) {
+    ElMessage.error(isApiError(error) ? error.message : String(error))
+  }
+}
+
+async function invite() {
+  if (!inviteForm.email.trim()) {
+    ElMessage.warning('请填写被邀请用户的邮箱')
+    return
+  }
+  inviting.value = true
+  try {
+    const result = await inviteMember(manageTenantId.value, { email: inviteForm.email.trim(), role: inviteForm.role })
+    lastInvitation.value = { email: inviteForm.email.trim(), token: result.invitationToken }
+    ElMessage.success('邀请已创建（一次性令牌，7 日有效）')
+    inviteForm.email = ''
+    await loadMembers()
+  } catch (error) {
+    ElMessage.error(isApiError(error) ? error.message : String(error))
+  } finally {
+    inviting.value = false
+  }
+}
+
+async function changeRole(row: MemberView, role: string) {
+  try {
+    await updateMemberRole(manageTenantId.value, row.userId, role)
+    ElMessage.success('角色已更新')
+    await loadMembers()
+  } catch (error) {
+    ElMessage.error(isApiError(error) ? error.message : String(error))
+  }
+}
+
+async function revoke(row: MemberView) {
+  try {
+    await ElMessageBox.confirm(`移除成员 ${row.displayName || row.userId}？其所有 KB 授权与访问立即失效。`, '确认', { type: 'warning' })
   } catch {
     return
   }
   try {
-    await deleteTenant(row.id)
-    ElMessage.success('已删除')
-    await load()
+    await removeMember(manageTenantId.value, row.userId)
+    ElMessage.success('已移除')
+    await loadMembers()
   } catch (error) {
-    ElMessage.error(
-      isApiError(error) && error.pending
-        ? 'DELETE /api/tenants/{id} 待开发，后端未提供该接口'
-        : isApiError(error)
-          ? error.message
-          : String(error)
-    )
+    ElMessage.error(isApiError(error) ? error.message : String(error))
   }
 }
 
-function useAsActive(row: ProbeRow) {
-  tenant.setTenantId(row.tenantId)
-  ElMessage.success(`已把 ${row.tenantId} 设为当前租户，后续检索都会带上它`)
+async function transfer(row: MemberView) {
+  try {
+    await ElMessageBox.confirm(
+      `把 OWNER 转让给 ${row.displayName || row.userId}？你将降为 ADMIN，操作在单事务内完成。`,
+      '确认转让',
+      { type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  try {
+    await transferOwnership(manageTenantId.value, row.userId)
+    ElMessage.success('OWNER 已转让')
+    await loadMembers()
+    myMemberships.value = await listMyTenants()
+  } catch (error) {
+    ElMessage.error(isApiError(error) ? error.message : String(error))
+  }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void loadOwnerCandidates()
+})
 </script>
 
 <template>
   <div class="app-page">
     <PageHeader
-      title="租户管理"
-      description="多租户在当前后端只体现为一个元数据字段：VectorService 检索时拼出 filterExpression「tenantId == '...'」，写入时把 tenantId 存进 metadata。租户实体的增删改查接口尚未实现，本页把已生效的过滤行为做成可验证的实验，其余部分标记待开发。"
+      title="租户与成员管理"
+      description="SYSTEM_ADMIN 管理租户元数据（POST /api/admin/tenants）；OWNER/ADMIN 管理成员邀请、角色与 OWNER 转让（NEW-TEN-1..3）。每租户恰一名 OWNER，最后 OWNER 不可移除。"
     >
       <template #actions>
-        <el-button :loading="state === 'loading'" @click="load">重新请求</el-button>
+        <el-button :loading="state === 'loading'" @click="load">刷新</el-button>
       </template>
     </PageHeader>
 
-    <div class="app-panel">
-      <div class="app-panel__title">
-        <span>当前请求上下文</span>
-        <span class="app-muted">这两个值会被所有写入与检索请求携带</span>
-      </div>
-      <el-form inline>
-        <el-form-item label="tenantId">
-          <el-input
-            :model-value="tenant.tenantId"
-            style="width: 200px"
-            class="app-mono"
-            @update:model-value="tenant.setTenantId"
-          />
-        </el-form-item>
-        <el-form-item label="category">
-          <el-input v-model="tenant.category" placeholder="写入向量时的分类标签" style="width: 200px" />
-        </el-form-item>
-        <el-form-item label="隔离探测">
-          <el-input v-model="probe.query" placeholder="查询文本" style="width: 160px" />
-          <el-input-number v-model="probe.topK" :min="1" :max="100" style="margin-left: 8px" />
-          <el-button :loading="probing" style="margin-left: 8px" @click="runProbe">运行</el-button>
-        </el-form-item>
-      </el-form>
-
-      <el-table v-if="probes.length" :data="probes" size="small" border>
-        <el-table-column prop="tenantId" label="tenantId" min-width="150" class-name="app-mono" />
-        <el-table-column prop="query" label="查询" min-width="140" />
-        <el-table-column label="召回条数" width="110">
-          <template #default="{ row }">{{ row.hits }}</template>
-        </el-table-column>
-        <el-table-column label="最高分" width="110">
-          <template #default="{ row }">{{ row.topScore === null ? '-' : formatScore(row.topScore) }}</template>
-        </el-table-column>
-        <el-table-column prop="note" label="备注" min-width="200" />
-        <el-table-column label="操作" width="120">
-          <template #default="{ row }">
-            <el-button text size="small" @click="useAsActive(row)">设为当前</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-      <p v-else class="app-muted" style="margin: 0; font-size: 13px">
-        运行后会列出各 tenantId 在同一次查询下的真实召回数量——相同查询在不同租户下返回不同结果，说明过滤条件生效。
-      </p>
-    </div>
-
-    <PendingNotice endpoint-key="tenant.list" title="租户列表" />
+    <el-alert
+      v-if="lastInvitation"
+      :closable="true"
+      type="success"
+      show-icon
+      title="邀请令牌（仅显示这一次）"
+      @close="lastInvitation = null"
+      style="margin-bottom: 14px"
+    >
+      <template #default>
+        <div>
+          请把以下一次性邀请链接离线发给 <b>{{ lastInvitation.email }}</b>（7 日内有效）：
+          <div class="app-mono" style="margin-top: 6px; word-break: break-all; user-select: all">
+            {{ adminApiBase }}/tenants/{{ manageTenantId }}/invitations/{{ lastInvitation.token }}/accept
+          </div>
+        </div>
+      </template>
+    </el-alert>
 
     <div class="app-panel">
       <div class="app-panel__title">
-        <span>租户列表</span>
-        <span class="app-muted">
-          {{
-            state === 'ready'
-              ? `后端返回 ${tenants.length} 条`
-              : state === 'loading'
-                ? '请求中'
-                : state === 'pending'
-                  ? `GET /api/tenants → ${detail || '404'}`
-                  : `请求失败：${detail}`
-          }}
-        </span>
+        <span>租户列表（SYSTEM_ADMIN）</span>
+        <span class="app-muted">共 {{ tenants.length }} 个租户</span>
       </div>
 
       <el-table :data="tenants" size="small" border v-loading="state === 'loading'">
-        <el-table-column prop="id" label="租户 ID" min-width="180" />
-        <el-table-column prop="name" label="名称" min-width="180" />
-        <el-table-column prop="createdAt" label="创建时间" min-width="160" />
-        <el-table-column label="操作" width="120" fixed="right">
+        <el-table-column prop="name" label="名称" min-width="160" />
+        <el-table-column prop="slug" label="slug" min-width="140" class-name="app-mono" />
+        <el-table-column prop="status" label="状态" width="100">
           <template #default="{ row }">
-            <el-button text size="small" type="danger" @click="removeTenant(row)">删除</el-button>
+            <el-tag size="small" :type="statusTagType(row.status)" effect="plain">
+              {{ statusLabel(ACCOUNT_STATUS_LABELS, row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="createdAt" label="创建时间" min-width="160" />
+        <el-table-column label="操作" width="110" fixed="right">
+          <template #default="{ row }">
+            <el-button text size="small" @click="toggleTenant(row)">{{ row.status === 'ACTIVE' ? '停用' : '启用' }}</el-button>
           </template>
         </el-table-column>
         <template #empty>
           <span class="app-muted">
-            {{ state === 'ready' ? '后端返回空列表' : 'GET /api/tenants 待开发，列表为空是真实结果' }}
+            {{ state === 'error' ? detail : '暂无租户（或当前账号不是 SYSTEM_ADMIN，列表请求返回 403）' }}
           </span>
         </template>
       </el-table>
@@ -236,34 +273,116 @@ onMounted(load)
 
     <div class="app-panel">
       <div class="app-panel__title">
-        <span>新建租户（接口预留）</span>
-        <span class="app-muted">点击后会向预留路径发起真实请求</span>
+        <span>新建租户（POST /api/admin/tenants）</span>
+        <span class="app-muted">slug 唯一；必须指定首个 OWNER（否则会产生无人管理的租户）</span>
       </div>
-      <el-form label-width="96px" style="max-width: 560px">
-        <el-form-item label="租户 ID">
-          <el-input v-model="form.id" placeholder="唯一标识，检索过滤用它" class="app-mono" />
+      <el-form label-width="120px" style="max-width: 620px">
+        <el-form-item label="租户名称">
+          <el-input v-model="form.name" placeholder="例如：化工安全技术部" />
         </el-form-item>
-        <el-form-item label="名称">
-          <el-input v-model="form.name" placeholder="展示名" />
+        <el-form-item label="slug">
+          <el-input v-model="form.slug" placeholder="小写字母/数字/连字符，如 chem-safety" class="app-mono" />
+        </el-form-item>
+        <el-form-item label="首个 OWNER">
+          <el-select
+            v-model="form.ownerUserId"
+            filterable
+            :loading="ownerLoading"
+            placeholder="选择一个用户作为租户主"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="item in ownerCandidates"
+              :key="item.id"
+              :label="`${item.displayName}（${item.username ?? item.id}）`"
+              :value="item.id"
+            />
+          </el-select>
         </el-form-item>
         <el-form-item>
-          <el-button :loading="saving" type="primary" @click="submit">提交请求</el-button>
+          <el-button :loading="saving" type="primary" @click="submit">创建租户</el-button>
+        </el-form-item>
+      </el-form>
+    </div>
+
+    <div class="app-panel">
+      <div class="app-panel__title">
+        <span>成员管理（OWNER/ADMIN）</span>
+        <span class="app-muted">
+          {{ canManage ? '你对当前租户有成员管理权' : '当前租户角色无成员管理权（请求会返回 403）' }}
+        </span>
+      </div>
+
+      <el-form inline>
+        <el-form-item label="管理租户">
+          <el-select v-model="manageTenantId" style="width: 320px" @change="loadMembers">
+            <el-option
+              v-for="item in myMemberships.filter((m) => m.status === 'ACTIVE')"
+              :key="item.tenantId"
+              :label="`${item.tenantName}（${item.role}）`"
+              :value="item.tenantId"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="邀请邮箱">
+          <el-input v-model="inviteForm.email" placeholder="已存在用户的邮箱" style="width: 240px" />
+        </el-form-item>
+        <el-form-item label="角色">
+          <el-select v-model="inviteForm.role" style="width: 120px">
+            <el-option label="ADMIN" value="ADMIN" />
+            <el-option label="MEMBER" value="MEMBER" />
+          </el-select>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" :loading="inviting" @click="invite">邀请成员</el-button>
         </el-form-item>
       </el-form>
 
-      <el-alert
-        v-if="saveResult"
-        :type="saveResult.ok ? 'success' : 'warning'"
-        :closable="false"
-        show-icon
-        :title="saveResult.ok ? '成功' : '接口待开发'"
-        :description="saveResult.text"
-      />
-
-      <div style="margin-top: 14px; display: grid; gap: 10px">
-        <PendingNotice endpoint-key="tenant.create" title="新建租户" />
-        <PendingNotice endpoint-key="tenant.delete" title="删除租户" />
-      </div>
+      <el-table :data="members" size="small" border v-loading="membersLoading">
+        <el-table-column prop="displayName" label="显示名" min-width="120" />
+        <el-table-column prop="username" label="用户名" min-width="120" />
+        <el-table-column prop="email" label="邮箱" min-width="180" />
+        <el-table-column prop="memberStatus" label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="statusTagType(row.memberStatus)" effect="plain">
+              {{ statusLabel(MEMBERSHIP_STATUS_LABELS, row.memberStatus) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="role" label="角色" width="130">
+          <template #default="{ row }">
+            <el-select
+              v-if="row.role !== 'OWNER' && canManage"
+              :model-value="row.role"
+              size="small"
+              @change="(value: string) => changeRole(row, value)"
+            >
+              <el-option label="ADMIN" value="ADMIN" />
+              <el-option label="MEMBER" value="MEMBER" />
+            </el-select>
+            <el-tag v-else size="small" type="warning" effect="plain">{{ row.role }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="150" fixed="right">
+          <template #default="{ row }">
+            <el-button
+              v-if="auth.activeMembership?.role === 'OWNER' && row.userId !== auth.user?.id && row.memberStatus === 'ACTIVE'"
+              text
+              size="small"
+              @click="transfer(row)"
+            >
+              转让 OWNER
+            </el-button>
+            <el-button v-if="row.role !== 'OWNER'" text size="small" type="danger" @click="revoke(row)">移除</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <span class="app-muted">暂无成员（或无管理权）</span>
+        </template>
+      </el-table>
+      <p class="app-muted" style="font-size: 12px; margin-bottom: 0">
+        被邀请用户登录后凭一次性令牌调用 POST /api/tenants/{id}/invitations/{token}/accept 激活成员关系。
+      </p>
     </div>
   </div>
 </template>

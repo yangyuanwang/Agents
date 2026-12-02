@@ -1,12 +1,19 @@
 import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
 
 import DefaultLayout from '@/layouts/DefaultLayout.vue'
+import { useAuthStore } from '@/stores/auth'
 
 /**
  * meta.status：available = 页面已接入真实后端接口；pending = 页面结构完成但接口待开发。
  * 侧边栏据此打标签，避免把待开发功能当成已完成能力展示。
  */
 const routes: RouteRecordRaw[] = [
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('@/views/auth/LoginView.vue'),
+    meta: { title: '登录', hidden: true }
+  },
   {
     path: '/',
     component: DefaultLayout,
@@ -28,7 +35,7 @@ const routes: RouteRecordRaw[] = [
         path: 'knowledge',
         name: 'knowledge',
         component: () => import('@/views/knowledge/KnowledgeView.vue'),
-        meta: { title: '知识库管理', icon: 'Collection', group: '知识管理', status: 'pending' }
+        meta: { title: '知识库管理', icon: 'Collection', group: '知识管理', status: 'available' }
       },
       {
         path: 'document',
@@ -52,13 +59,13 @@ const routes: RouteRecordRaw[] = [
         path: 'system/users',
         name: 'users',
         component: () => import('@/views/system/UserView.vue'),
-        meta: { title: '用户管理', icon: 'User', group: '系统', status: 'pending' }
+        meta: { title: '用户管理', icon: 'User', group: '系统', status: 'available' }
       },
       {
         path: 'system/tenants',
         name: 'tenants',
         component: () => import('@/views/system/TenantView.vue'),
-        meta: { title: '租户管理', icon: 'Coordinate', group: '系统', status: 'pending' }
+        meta: { title: '租户管理', icon: 'Coordinate', group: '系统', status: 'available' }
       }
     ]
   },
@@ -76,6 +83,25 @@ const router = createRouter({
   history: createWebHashHistory(),
   routes,
   scrollBehavior: () => ({ top: 0 })
+})
+
+/** 路由守卫：未登录一律跳登录页并记住 returnTo（服务端 401 仍是真实边界）。 */
+router.beforeEach(async (to) => {
+  const auth = useAuthStore()
+  if (to.name === 'login') {
+    return true
+  }
+  if (!auth.isAuthenticated) {
+    // 页面刷新后内存令牌丢失：先尝试 Cookie 静默恢复
+    await auth.restore()
+    if (!auth.isAuthenticated) {
+      return { name: 'login', query: { returnTo: to.fullPath } }
+    }
+  }
+  if (auth.forcePasswordChange && to.name !== 'login') {
+    return { name: 'login', query: { returnTo: to.fullPath, changePassword: '1' } }
+  }
+  return true
 })
 
 router.afterEach((to) => {

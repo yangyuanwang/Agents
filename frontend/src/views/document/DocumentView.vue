@@ -21,8 +21,9 @@ import {
 } from '@/api/document'
 import { listKnowledgeBases } from '@/api/knowledge'
 import { addVector } from '@/api/vector'
-import { isUuid, useTenantStore } from '@/stores/tenant'
+import { useTenantStore } from '@/stores/tenant'
 import { formatBytes, newUuid } from '@/utils/format'
+import { DOCUMENT_STATUS_LABELS, statusLabel as translateStatus, statusTagType } from '@/utils/status'
 import type { KnowledgeBase } from '@/types/domain'
 
 const tenant = useTenantStore()
@@ -55,15 +56,14 @@ async function loadKnowledgeBases() {
   rows.value = []
   total.value = 0
   knowledgeBases.value = []
-  if (!isUuid(tenant.tenantId)) {
-    lastError.value = '请先在顶部输入数据库中已存在的租户 UUID。当前开发身份未设置。'
+  if (!tenant.tenantId) {
+    lastError.value = '当前账号没有可用租户，请先加入租户。'
     return
   }
   kbLoading.value = true
   try {
-    // Current backend contract requires a developer-selected tenantId. It is a query selector only,
-    // not trusted identity or authorization; production tenant context must come from authentication.
-    const result = await listKnowledgeBases({ tenantId: tenant.tenantId })
+    // 租户范围由 JWT Principal（活动租户 tid）决定，MEMBER 仅能看到被授权的 KB（ACL-01）。
+    const result = await listKnowledgeBases({})
     knowledgeBases.value = result.items
     if (!knowledgeBases.value.some((item) => item.id === knowledgeBaseId.value)) {
       knowledgeBaseId.value = knowledgeBases.value[0]?.id ?? ''
@@ -276,13 +276,12 @@ async function inspectVersion(version: DocumentVersion) {
   }
 }
 
+/** 文档/版本状态统一走共享中文映射（utils/status.ts），未知状态原样展示。 */
 function statusLabel(status: string) {
-  return status === 'UPLOADED' ? '待处理' : status
+  return translateStatus(DOCUMENT_STATUS_LABELS, status)
 }
-function statusType(status: string): 'success' | 'warning' | 'info' | 'danger' {
-  if (status === 'COMPLETED' || status === 'ACTIVE') return 'success'
-  if (status === 'FAILED') return 'danger'
-  return status === 'UPLOADED' ? 'warning' : 'info'
+function statusType(status: string) {
+  return statusTagType(status)
 }
 
 async function saveChunk() {
@@ -293,7 +292,7 @@ async function saveChunk() {
   writer.saving = true
   writer.result = ''
   try {
-    const result = await addVector({ id: writer.id.trim(), content: writer.content.trim(), tenantId: tenant.tenantId, category: writer.category.trim() || 'general' })
+    const result = await addVector({ id: writer.id.trim(), content: writer.content.trim(), category: writer.category.trim() || 'general' })
     writer.result = `已写入：id=${result.id}，status=${result.status}`
     ElMessage.success('片段已写入 Qdrant')
     writer.id = newUuid()
@@ -321,9 +320,9 @@ onMounted(() => void loadKnowledgeBases())
       <el-select v-model="knowledgeBaseId" :loading="kbLoading" placeholder="请选择知识库" clearable style="width: min(100%, 420px)">
         <el-option v-for="item in knowledgeBases" :key="item.id" :label="item.name" :value="item.id" />
       </el-select>
-      <el-alert v-if="!kbLoading && !isUuid(tenant.tenantId)" title="请在顶部设置数据库中实际存在的租户 UUID；租户身份仅为开发期上下文，不构成认证授权。" type="info" :closable="false" style="margin-top: 12px" />
+      <el-alert v-if="!kbLoading && !tenant.tenantId" title="当前账号没有可用租户，请先加入租户。" type="info" :closable="false" style="margin-top: 12px" />
       <el-alert v-else-if="!kbLoading && !hasKnowledgeBases" title="当前租户下没有可用知识库，请先创建知识库。" type="info" :closable="false" style="margin-top: 12px" />
-      <div class="app-muted" style="margin-top: 8px; font-size: 12px">tenantId 仅用于当前开发期列表查询，不是可信身份或生产级授权依据。</div>
+      <div class="app-muted" style="margin-top: 8px; font-size: 12px">可见的知识库范围由服务端按登录身份与 KB 成员授权过滤。</div>
     </div>
 
     <div class="app-grid app-grid--2">
@@ -351,7 +350,7 @@ onMounted(() => void loadKnowledgeBases())
         </el-form>
         <el-button type="primary" :loading="writer.saving" @click="saveChunk">写入向量库</el-button>
         <el-alert v-if="writer.result" :title="writer.result" type="success" show-icon :closable="true" style="margin-top:12px" />
-        <div class="app-muted" style="margin-top:8px;font-size:12px">该已有功能仍走 vector.add；tenantId 来自开发期租户选择，不构成认证授权。</div>
+        <div class="app-muted" style="margin-top:8px;font-size:12px">该功能走 vector.add，仅租户 OWNER/ADMIN 可用；租户由登录态决定。</div>
       </div>
     </div>
 

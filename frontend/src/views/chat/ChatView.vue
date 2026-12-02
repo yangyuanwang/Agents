@@ -1,17 +1,17 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import MarkdownView from '@/components/MarkdownView.vue'
-import PendingNotice from '@/components/PendingNotice.vue'
 import SearchResultList from '@/components/SearchResultList.vue'
-import { isApiError, isPendingError } from '@/api/http'
-import { streamChat } from '@/api/chat'
+import { isApiError } from '@/api/http'
+import { createConversation, streamChat } from '@/api/chat'
+import { listKnowledgeBases } from '@/api/knowledge'
 import { searchVectors } from '@/api/vector'
 import { useChatStore } from '@/stores/chat'
-import { useTenantStore } from '@/stores/tenant'
-import { formatClock, newId, truncate } from '@/utils/format'
-import type { ChatMessage, Conversation } from '@/types/domain'
+import { isUuid, useTenantStore } from '@/stores/tenant'
+import { boldKeywords, formatClock, newId, questionKeywords, truncate } from '@/utils/format'
+import type { ChatCitationEvent, ChatMessage, Conversation, KnowledgeBase } from '@/types/domain'
 import type { VectorSearchResult } from '@/types/vector'
 
 type Mode = 'retrieve' | 'generate'
@@ -27,7 +27,11 @@ const streaming = ref(false)
 const liveMessageId = ref('')
 const liveText = ref('')
 const disconnected = ref('')
-const generatorPending = ref(false)
+
+const knowledgeBases = ref<KnowledgeBase[]>([])
+const knowledgeBaseId = ref('')
+const kbLoading = ref(false)
+const kbError = ref('')
 
 let controller: AbortController | null = null
 const scroller = ref<HTMLElement | null>(null)
@@ -35,14 +39,48 @@ const scroller = ref<HTMLElement | null>(null)
 const active = computed<Conversation | undefined>(() => chat.active)
 const messages = computed<ChatMessage[]>(() => active.value?.messages ?? [])
 
-const modeTip = computed(() =>
-  mode.value === 'retrieve'
-    ? '仅检索模式：直接调用已实现的 POST /api/vector/search，回答正文就是 Qdrant 命中的真实片段，引用来源可展开核对。'
-    : '生成模式：走 POST /api/chat/stream 的 SSE 通道。后端还没有对话接口，发送后会明确提示待开发，不会伪造模型回答。'
-)
+const modeTip = computed(() => {
+  if (mode.value === 'retrieve') {
+    return '仅检索模式：直接调用已实现的 POST /api/vector/search，回答正文就是 Qdrant 命中的真实片段，引用来源可展开核对。'
+  }
+  if (!tenant.tenantId) {
+    return '当前账号还没有可用的租户成员关系，请联系租户管理员邀请你加入。'
+  }
+  if (kbError.value) {
+    return `知识库列表加载失败：${kbError.value}。生成模式无法确定会话所属知识库。`
+  }
+  if (!isUuid(knowledgeBaseId.value)) {
+    return '请选择知识库后开始生成；服务端会话会绑定该知识库，检索返回的引用均来自该范围。'
+  }
+  if (active.value?.serverId) {
+    return `当前会话已绑定服务端知识库（会话 ${active.value.serverId}），后续消息沿用该范围；新建会话可重新选择知识库。`
+  }
+  return '生成模式：POST /api/chat/stream，首次发送会创建服务端会话。事件为 message_start / delta / citation / done / error，完成后消息与引用写入 MySQL。'
+})
 
 function canSend(): boolean {
   return draft.value.trim().length > 0 && !streaming.value
+}
+
+async function loadKnowledgeBases() {
+  knowledgeBases.value = []
+  knowledgeBaseId.value = ''
+  kbError.value = ''
+  if (!tenant.tenantId) {
+    return
+  }
+  kbLoading.value = true
+  try {
+    const page = await listKnowledgeBases({ page: 1, size: 100 })
+    knowledgeBases.value = page.items
+    if (!knowledgeBaseId.value && page.items.length > 0) {
+      knowledgeBaseId.value = page.items[0].id
+    }
+  } catch (error) {
+    kbError.value = isApiError(error) ? error.message : String(error)
+  } finally {
+    kbLoading.value = false
+  }
 }
 
 async function scrollToBottom() {
@@ -75,7 +113,9 @@ async function runRetrieve(conversationId: string, question: string) {
   chat.addMessage(conversationId, placeholder)
 
   try {
-    const results = await searchVectors({ query: question, tenantId: tenant.tenantId, topK: config.topK })
+    const results = await searchVectors({ query: question, topK: config.topK })
+    // 命中片段里把提问关键词加粗（**词** 由 MarkdownView 渲染成 <strong>），便于肉眼核对召回原因。
+    const keywords = questionKeywords(question)
     const lines: string[] = []
     lines.push(`从 Qdrant 命中 **${results.length}** 个片段（topK=${config.topK}，tenantId=\`${tenant.tenantId}\`）：`)
     lines.push('')
@@ -83,12 +123,15 @@ async function runRetrieve(conversationId: string, question: string) {
       lines.push('> 没有命中任何片段。可能是该租户下还没有写入向量，或查询词语与库内内容差距较大。')
     }
     results.forEach((item: VectorSearchResult, index: number) => {
-      lines.push(`${index + 1}. \`score=${item.score.toFixed(4)}\` ${truncate(item.content, 160)}`)
+      // 截断长度与引用来源面板一致（420），避免表格类切片恰好被截掉关键行、看起来"答非所问"。
+      lines.push(`${index + 1}. \`score=${item.score.toFixed(4)}\` ${boldKeywords(truncate(item.content, 420), keywords)}`)
     })
 
     chat.patchMessage(conversationId, placeholder.id, {
       content: lines.join('\n'),
       references: results,
+      referenceSource: 'vector-search',
+      question,
       streaming: false
     })
   } catch (error) {
@@ -103,32 +146,79 @@ async function runRetrieve(conversationId: string, question: string) {
   }
 }
 
-/** 待实现链路：SSE 客户端已就绪，等后端补 ChatController。 */
-async function runGenerate(conversationId: string, question: string) {
-  const placeholder: ChatMessage = {
-    id: newId('msg'),
-    role: 'assistant',
-    content: '',
-    createdAt: new Date().toISOString(),
-    streaming: true
+async function ensureServerConversation(conversation: Conversation, question: string): Promise<string> {
+  if (conversation.serverId) {
+    return conversation.serverId
   }
-  chat.addMessage(conversationId, placeholder)
+  const firstUser = conversation.messages.find((item) => item.role === 'user')?.content ?? question
+  const created = await createConversation({
+    knowledgeBaseId: knowledgeBaseId.value,
+    title: firstUser.slice(0, 40)
+  })
+  chat.attachServerId(conversation.id, created.id, knowledgeBaseId.value)
+  return created.id
+}
 
-  liveMessageId.value = placeholder.id
-  liveText.value = ''
-  disconnected.value = ''
-  generatorPending.value = false
-  controller = new AbortController()
+function citationResults(citations: ChatCitationEvent[]): VectorSearchResult[] {
+  return [...citations]
+    .sort((a, b) => a.rank - b.rank)
+    .map((item) => ({
+      id: item.chunkId,
+      content: item.excerptSnapshot || '（该引用没有摘录）',
+      score: typeof item.score === 'number' ? item.score : 0,
+      metadata: {
+        rank: item.rank,
+        documentId: item.documentId,
+        documentVersionId: item.documentVersionId,
+        documentTitle: item.documentTitleSnapshot ?? '',
+        sourceLocator: item.sourceLocator ?? ''
+      }
+    }))
+}
+
+function parseEventData<T>(event: string, data: string): T {
+  try {
+    return JSON.parse(data) as T
+  } catch {
+    throw new Error(`${event} 事件不是合法 JSON`)
+  }
+}
+
+/** 已实现链路：服务端会话 + 真实 RAG 检索 + 当前配置 ChatModel 的 SSE 流。 */
+async function runGenerate(conversationId: string, question: string) {
+  const conversation = chat.conversations.find((item) => item.id === conversationId)
+  if (!conversation) {
+    return
+  }
+
   streaming.value = true
+  liveText.value = ''
+  liveMessageId.value = ''
+  disconnected.value = ''
+  controller = null
 
-  let finished = false
+  const citations: ChatCitationEvent[] = []
+  let placeholder: ChatMessage | null = null
+  let sawDone = false
 
   try {
+    const serverConversationId = await ensureServerConversation(conversation, question)
+
+    placeholder = {
+      id: newId('msg'),
+      role: 'assistant',
+      content: '',
+      createdAt: new Date().toISOString(),
+      streaming: true
+    }
+    chat.addMessage(conversationId, placeholder)
+    liveMessageId.value = placeholder.id
+    controller = new AbortController()
+
     await streamChat(
       {
-        conversationId,
+        conversationId: serverConversationId,
         message: question,
-        tenantId: tenant.tenantId,
         topK: config.topK
       },
       {
@@ -136,49 +226,65 @@ async function runGenerate(conversationId: string, question: string) {
           // 收到响应头说明通道建立成功，开始按 token 增量渲染。
         },
         onEvent: (event) => {
-          if (event.event === 'done' || event.data === '[DONE]') {
-            finished = true
+          if (event.event === 'message_start') {
+            parseEventData<{ messageId?: string }>(event.event, event.data)
+            return
+          }
+          if (event.event === 'citation') {
+            citations.push(parseEventData<ChatCitationEvent>(event.event, event.data))
+            return
+          }
+          if (event.event === 'delta') {
+            const payload = parseEventData<{ delta?: string }>(event.event, event.data)
+            if (payload.delta) {
+              liveText.value += payload.delta
+              void scrollToBottom()
+            }
+            return
+          }
+          if (event.event === 'done') {
+            sawDone = true
             return
           }
           if (event.event === 'error') {
-            throw new Error(`后端返回错误事件：${event.data}`)
+            const payload = parseEventData<{ code?: string; message?: string }>(event.event, event.data)
+            throw new Error(`[${payload.code ?? 'ERROR'}] ${payload.message ?? '生成失败'}`)
           }
-          // 兼容三种常见载荷：纯文本增量、{delta}、{content}。
-          let piece = event.data
-          try {
-            const parsed = JSON.parse(event.data) as { delta?: string; content?: string; text?: string }
-            piece = parsed.delta ?? parsed.content ?? parsed.text ?? event.data
-          } catch {
-            piece = event.data
-          }
-          liveText.value += piece
-          void scrollToBottom()
+          // 协议只约定上述事件名；未知事件不得混入回答正文。
         }
       },
       controller.signal
     )
 
-    if (!finished && liveText.value) {
-      disconnected.value = '事件流在没有 done 标记的情况下结束，以上回答可能不完整。'
+    if (!sawDone) {
+      disconnected.value = '事件流在没有 done 标记的情况下结束，助手消息未确认落库。'
     }
   } catch (error) {
-    if (isPendingError(error)) {
-      generatorPending.value = true
-      ElMessage.warning('对话生成接口尚未实现，已切到可用的仅检索模式说明')
-    } else if (error instanceof DOMException && error.name === 'AbortError') {
-      disconnected.value = '已手动停止生成。'
-    } else {
-      const message = isApiError(error) ? error.message : String(error)
+    const message = isApiError(error) ? error.message : error instanceof Error ? error.message : String(error)
+    if (placeholder) {
       disconnected.value = message
+    } else {
+      // 服务端会话尚未创建成功，只留本地错误提示，不伪造已持久化的问答。
+      chat.addMessage(conversationId, {
+        id: newId('msg'),
+        role: 'assistant',
+        content: '创建服务端会话失败，消息未发送。',
+        createdAt: new Date().toISOString(),
+        error: message
+      })
     }
   } finally {
     streaming.value = false
     controller = null
-    chat.patchMessage(conversationId, placeholder.id, {
-      content: liveText.value || '（没有收到任何内容）',
-      streaming: false,
-      error: disconnected.value || undefined
-    })
+    if (placeholder) {
+      chat.patchMessage(conversationId, placeholder.id, {
+        content: liveText.value || (disconnected.value ? '（生成失败，没有收到回答）' : '（没有收到任何内容）'),
+        references: citations.length ? citationResults(citations) : undefined,
+        referenceSource: citations.length ? 'citation' : undefined,
+        streaming: false,
+        error: disconnected.value || undefined
+      })
+    }
     liveMessageId.value = ''
     await scrollToBottom()
   }
@@ -188,6 +294,17 @@ async function send() {
   if (!canSend()) {
     return
   }
+  if (mode.value === 'generate') {
+    if (!tenant.tenantId) {
+      ElMessage.warning('当前账号没有可用租户，无法使用生成模式')
+      return
+    }
+    if (!isUuid(knowledgeBaseId.value)) {
+      ElMessage.warning('请先选择知识库')
+      return
+    }
+  }
+
   const text = draft.value.trim()
   const conversation = chat.ensureActive(tenant.tenantId)
 
@@ -220,7 +337,9 @@ async function switchConversation(id: string) {
 async function removeConversation(target: Conversation) {
   try {
     await ElMessageBox.confirm(
-      `删除会话「${target.title}」？该记录只存在浏览器本地，后端会话接口待开发。`,
+      target.serverId
+        ? `删除本地会话「${target.title}」？服务端会话和消息不会删除（DELETE /api/conversations 尚未实现）。`
+        : `删除会话「${target.title}」？该记录只存在浏览器本地。`,
       '确认删除',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
     )
@@ -237,11 +356,31 @@ function contentOf(message: ChatMessage): string {
   return message.content
 }
 
+watch(
+  () => tenant.tenantId,
+  () => {
+    void loadKnowledgeBases()
+  }
+)
+
+watch(
+  () => chat.activeId,
+  () => {
+    const bound = active.value?.serverKnowledgeBaseId
+    if (bound) {
+      knowledgeBaseId.value = bound
+    }
+  }
+)
+
 watch(mode, (value) => {
   if (value === 'generate') {
-    generatorPending.value = false
     disconnected.value = ''
   }
+})
+
+onMounted(() => {
+  void loadKnowledgeBases()
 })
 
 onBeforeUnmount(() => {
@@ -259,8 +398,8 @@ onBeforeUnmount(() => {
 
       <div class="chat-side__label">
         会话记录
-        <el-tooltip content="后端 GET /api/conversations 尚未实现，列表来自浏览器 localStorage，只在本机可见。">
-          <el-tag size="small" type="warning" effect="plain">本地暂存</el-tag>
+        <el-tooltip content="侧栏列表仍保存在浏览器 localStorage；生成模式首次发送会创建服务端会话，消息与引用写入 MySQL。">
+          <el-tag size="small" type="warning" effect="plain">本地列表</el-tag>
         </el-tooltip>
       </div>
 
@@ -277,6 +416,7 @@ onBeforeUnmount(() => {
           <div class="chat-item__meta">
             <span>{{ formatClock(item.updatedAt) }}</span>
             <span>{{ item.messages.length }} 条</span>
+            <el-tag v-if="item.serverId" size="small" type="success" effect="plain">服务端</el-tag>
             <el-button text size="small" @click.stop="removeConversation(item)">
               <el-icon><Delete /></el-icon>
             </el-button>
@@ -289,11 +429,25 @@ onBeforeUnmount(() => {
       <header class="chat-main__head">
         <el-radio-group v-model="mode" size="small">
           <el-radio-button value="retrieve">仅检索（已接入）</el-radio-button>
-          <el-radio-button value="generate">生成回答（待开发）</el-radio-button>
+          <el-radio-button value="generate">生成回答（已接入）</el-radio-button>
         </el-radio-group>
         <span class="chat-main__topk">
           topK
           <el-input-number v-model="config.topK" :min="1" :max="20" size="small" />
+        </span>
+        <span v-if="mode === 'generate'" class="chat-main__topk">
+          知识库
+          <el-select
+            v-model="knowledgeBaseId"
+            size="small"
+            filterable
+            :loading="kbLoading"
+            :disabled="streaming || Boolean(active?.serverId)"
+            placeholder="选择知识库"
+            style="width: 190px"
+          >
+            <el-option v-for="item in knowledgeBases" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
         </span>
         <span class="app-muted chat-main__tenant">tenantId <b class="app-mono">{{ tenant.tenantId }}</b></span>
       </header>
@@ -318,18 +472,22 @@ onBeforeUnmount(() => {
             </div>
 
             <el-collapse v-if="message.references && message.references.length" class="bubble__refs">
-              <el-collapse-item :title="`引用来源 ${message.references.length} 条（POST /api/vector/search 真实返回）`">
-                <SearchResultList :results="message.references" :keyword="message.content" />
+              <el-collapse-item
+                :title="
+                  message.referenceSource === 'citation'
+                    ? `引用来源 ${message.references.length} 条（${
+                        message.error ? '本次真实检索，助手消息未确认落库' : 'chat citation 事件，已随消息落库'
+                      }）`
+                    : `引用来源 ${message.references.length} 条（POST /api/vector/search 真实返回）`
+                "
+              >
+                <SearchResultList :results="message.references" :keyword="message.question" />
               </el-collapse-item>
             </el-collapse>
 
             <div v-if="message.id === liveMessageId && streaming" class="bubble__cursor">生成中…</div>
           </div>
         </div>
-      </div>
-
-      <div v-if="generatorPending" class="chat-main__alert">
-        <PendingNotice endpoint-key="chat.stream" title="对话生成接口待开发" />
       </div>
 
       <footer class="chat-main__input">
@@ -343,7 +501,7 @@ onBeforeUnmount(() => {
         />
         <div class="chat-main__actions">
           <span class="app-muted">
-            {{ mode === 'generate' ? 'SSE 通道已就绪，等待后端 /api/chat/stream' : '当前走已实现的向量检索接口' }}
+            {{ mode === 'generate' ? 'SSE 事件：message_start / delta / citation / done / error' : '当前走已实现的向量检索接口' }}
           </span>
           <el-button v-if="streaming" @click="stop">
             <el-icon><VideoPause /></el-icon>
@@ -482,10 +640,6 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
-}
-
-.chat-main__alert {
-  border-radius: 0;
 }
 
 .bubble {

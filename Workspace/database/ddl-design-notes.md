@@ -14,7 +14,7 @@
 
 ## UUID 规范
 
-所有 UUID 主键/引用使用 BINARY(16)。应用层将 RFC 4122 UUID 的 16 个字节按网络序直接编码，不使用 MySQL UUID_TO_BIN 的 time-swap 选项；反向转换保持相同字节次序。Chunk UUID 以相同字节值作为 Qdrant UUID Point ID。草案未定义自动生成默认值，服务端生成 ID。
+所有 UUID 主键/引用使用 CHAR(36)，存储规范小写 RFC 4122 文本。Java 应用仍使用 UUID 类型并通过字符 TypeHandler 与数据库转换；Qdrant Point ID 使用相同 UUID 的标准字符串形式。数据库不设置自动生成默认值，由服务端生成 ID。
 
 ## 物理表达与边界
 
@@ -48,7 +48,7 @@ ChatSession FK 仅保证 Tenant、User、KnowledgeBase 分别存在，并保证 
 
 ## 类型与关系核对
 
-复合 FK 两侧均采用 BINARY(16)，顺序按 FK 声明与父 UNIQUE 键一致；字符字段未参与复合 FK。Profile owner FK 单列均 BINARY(16)。需要在目标 MySQL 上核对 CHECK、复合索引长度、索引自动创建行为和命名限制。此说明未将 SQL 连接或执行作为验证方式。
+复合 FK 两侧 UUID 列均采用 CHAR(36) CHARACTER SET ascii COLLATE ascii_bin，顺序按 FK 声明与父 UNIQUE 键一致。Profile owner FK 同样使用该字符类型。UUID 文本索引占用空间高于 BINARY(16)，但可直接在数据库客户端读取。
 
 ## 草案不能代表的运行时事实
 

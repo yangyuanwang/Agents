@@ -15,6 +15,19 @@ import java.util.Map;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
+    /**
+     * 业务异常（AUTH/TEN/ACL 等新增接口）→ {timestamp, code, message, traceId} 错误 envelope（ADR-010）。
+     * 既有接口的 {timestamp, error} 格式保持不变。
+     */
+    @ExceptionHandler(BusinessException.class)
+    ResponseEntity<?> business(BusinessException ex) {
+        return ResponseEntity.status(ex.getErrorCode().httpStatus()).body(Map.of(
+                "timestamp", Instant.now(),
+                "code", ex.getErrorCode().code(),
+                "message", ex.getMessage() == null ? ex.getErrorCode().code() : ex.getMessage(),
+                "traceId", TraceIdFilter.currentTraceId() == null ? "" : TraceIdFilter.currentTraceId()));
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     ResponseEntity<?> invalid(MethodArgumentNotValidException ex) {
         return ResponseEntity.badRequest().body(Map.of("timestamp", Instant.now(), "error", "请求参数校验失败"));
@@ -42,6 +55,17 @@ public class ApiExceptionHandler {
     ResponseEntity<?> invalidRequest(Exception ex) {
         return ResponseEntity.badRequest().body(Map.of("timestamp", Instant.now(), "error", "请求参数校验失败"));
     }
+    /**
+     * SSE 客户端在生成过程中断开时，Tomcat 会以 IOException 触发一次异步错误分发。
+     * 此时响应已提交为 text/event-stream，任何 JSON 错误体都会二次失败；
+     * 这里只结束处理，不写响应。ChatService 已保证断开时不落 COMPLETED 助手消息。
+     */
+    @ExceptionHandler(java.io.IOException.class)
+    ResponseEntity<?> clientDisconnected(java.io.IOException ex, jakarta.servlet.http.HttpServletResponse response) {
+        if (response.isCommitted()) return null;
+        return failure(ex);
+    }
+
     @ExceptionHandler(Exception.class)
     ResponseEntity<?> failure(Exception ex) {
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of("timestamp", Instant.now(), "error", "服务处理失败", "message", ex.getMessage() == null ? "未知错误" : ex.getMessage()));

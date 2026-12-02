@@ -87,6 +87,19 @@ export const useChatStore = defineStore('chat', () => {
     persist()
   }
 
+  /** 记录 POST /api/conversations 返回的服务端会话 ID，后续生成消息复用。 */
+  function attachServerId(id: string, serverId: string, knowledgeBaseId?: string) {
+    const conversation = conversations.value.find((item) => item.id === id)
+    if (!conversation) {
+      return
+    }
+    conversation.serverId = serverId
+    if (knowledgeBaseId) {
+      conversation.serverKnowledgeBaseId = knowledgeBaseId
+    }
+    persist()
+  }
+
   function removeConversation(id: string) {
     conversations.value = conversations.value.filter((item) => item.id !== id)
     if (activeId.value === id) {
@@ -110,6 +123,7 @@ export const useChatStore = defineStore('chat', () => {
     ensureActive,
     addMessage,
     patchMessage,
+    attachServerId,
     removeConversation,
     clearAll,
     persist

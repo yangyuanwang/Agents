@@ -20,7 +20,7 @@ class Sha256BinaryMySqlIntegrationTest {
  @Autowired FileObjectMapper files; @Autowired DocumentVersionMapper versions; @Autowired DocumentMapper documents; @Autowired ChunkMapper chunks;
  @Autowired KnowledgeBaseMapper kbs; @Autowired TenantMapper tenants; @Autowired UserMapper users; @Autowired JdbcTemplate jdbc; @Autowired Flyway flyway;
  @Test void fullSha256Binary32RoundTripsAndQueriesWithoutCollisions(){
-  assertEquals("3",flyway.info().current().getVersion().getVersion());
+  assertEquals("4",flyway.info().current().getVersion().getVersion());
   UUID tenant=UUID.randomUUID(),user=UUID.randomUUID(),kb=UUID.randomUUID(),doc=UUID.randomUUID(),f1=UUID.randomUUID(),f2=UUID.randomUUID(),v1=UUID.randomUUID(),v2=UUID.randomUUID(),chunkId=UUID.randomUUID();
   String marker="sha256-test-"+UUID.randomUUID();LocalDateTime now=LocalDateTime.now();
   byte[] zero=new byte[32];byte[] high=new byte[32];for(int i=0;i<32;i++)high[i]=(byte)(0x80+i);

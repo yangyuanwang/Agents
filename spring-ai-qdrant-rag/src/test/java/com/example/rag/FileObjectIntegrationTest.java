@@ -5,6 +5,8 @@ import com.example.rag.dto.FileObjectResponse;
 import com.example.rag.persistence.entity.*;
 import com.example.rag.persistence.mapper.*;
 import com.example.rag.service.FileObjectService;
+import com.example.rag.support.IntegrationTestCleanup;
+import com.example.rag.support.TestAuthSupport;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.*;
 import org.springframework.ai.vectorstore.VectorStore;
@@ -29,15 +31,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class FileObjectIntegrationTest {
  @MockBean VectorStore vectorStore;
  @Autowired MockMvc mvc; @Autowired ObjectMapper json; @Autowired JdbcTemplate jdbc; @Autowired UserMapper users; @Autowired TenantMapper tenants;
- @Autowired KnowledgeBaseMapper kbs; @Autowired DocumentMapper documents; @Autowired DocumentVersionMapper versions;
+ @Autowired TenantMemberMapper tenantMembers; @Autowired KnowledgeBaseMapper kbs; @Autowired DocumentMapper documents; @Autowired DocumentVersionMapper versions;
  @Autowired FileObjectMapper files; @Autowired FileObjectService service; @Autowired FileStorageProperties props;
  UUID user,tenant,kb; String tag;
- @BeforeEach void fixture(){tag="file-it-"+UUID.randomUUID();user=UUID.randomUUID();tenant=UUID.randomUUID();kb=UUID.randomUUID();LocalDateTime n=LocalDateTime.now();
+ @BeforeEach void fixture(){IntegrationTestCleanup.cleanByPrefix(jdbc,"file-it-","cross-file-it-");tag="file-it-"+UUID.randomUUID();user=UUID.randomUUID();tenant=UUID.randomUUID();kb=UUID.randomUUID();LocalDateTime n=LocalDateTime.now();
   UserEntity u=new UserEntity();u.setId(user);u.setUsername(tag);u.setEmail(tag+"@test.invalid");u.setPasswordHash("test");u.setDisplayName(tag);u.setStatus("ACTIVE");u.setCreatedAt(n);u.setUpdatedAt(n);users.insert(u);
   TenantEntity t=new TenantEntity();t.setId(tenant);t.setName(tag);t.setStatus("ACTIVE");t.setCreatedAt(n);t.setUpdatedAt(n);tenants.insert(t);
   KnowledgeBaseEntity k=new KnowledgeBaseEntity();k.setId(kb);k.setTenantId(tenant);k.setName(tag);k.setStatus("ACTIVE");k.setCreatedBy(user);k.setCreatedAt(n);k.setUpdatedAt(n);kbs.insert(k);
+  TenantMemberEntity m=new TenantMemberEntity();m.setId(UUID.randomUUID());m.setTenantId(tenant);m.setUserId(user);m.setRole("OWNER");m.setStatus("ACTIVE");m.setJoinedAt(n);m.setCreatedAt(n);m.setUpdatedAt(n);tenantMembers.insert(m);
+  TestAuthSupport.useToken(user,tenant);
  }
- @AfterEach void clean() throws Exception {jdbc.update("DELETE FROM document_version WHERE tenant_id=? AND created_by=?",bytes(tenant),bytes(user));jdbc.update("DELETE FROM document WHERE tenant_id=? AND created_by=?",bytes(tenant),bytes(user));jdbc.update("DELETE FROM file_object WHERE tenant_id=?",bytes(tenant));jdbc.update("DELETE FROM knowledge_base WHERE id=?",bytes(kb));jdbc.update("DELETE FROM tenant WHERE id=?",bytes(tenant));jdbc.update("DELETE FROM `user` WHERE id=?",bytes(user));Path root=props.getStorageRoot().toAbsolutePath().normalize();if(Files.exists(root))try(var paths=Files.walk(root)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}}
+ @AfterEach void clean() throws Exception {TestAuthSupport.clear();jdbc.update("DELETE FROM document_version WHERE tenant_id=? AND created_by=?",bytes(tenant),bytes(user));jdbc.update("DELETE FROM document WHERE tenant_id=? AND created_by=?",bytes(tenant),bytes(user));jdbc.update("DELETE FROM file_object WHERE tenant_id=?",bytes(tenant));jdbc.update("DELETE FROM knowledge_base WHERE id=?",bytes(kb));jdbc.update("DELETE FROM tenant_member WHERE tenant_id=?",bytes(tenant));jdbc.update("DELETE FROM tenant WHERE id=?",bytes(tenant));jdbc.update("DELETE FROM `user` WHERE id=?",bytes(user));Path root=props.getStorageRoot().toAbsolutePath().normalize();if(Files.exists(root))try(var paths=Files.walk(root)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}}
 
  @Test void uploadValidationDedupIsolationAndScopedMetadata() throws Exception {
   byte[] body="sha256 deterministic file payload".getBytes(java.nio.charset.StandardCharsets.UTF_8);String expected=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body));
@@ -53,8 +57,8 @@ class FileObjectIntegrationTest {
   assertEquals(32,jdbc.queryForObject("SELECT OCTET_LENGTH(sha256) FROM file_object WHERE id=?",Integer.class,bytes(fileId)));
   // A new tenant with the same bytes receives an independent FileObject.
   UUID otherUser=UUID.randomUUID(),otherTenant=UUID.randomUUID(),otherKb=UUID.randomUUID();createTenantKb(otherUser,otherTenant,otherKb,"cross-"+tag);
-  try {var cross=mvc.perform(multipart("/api/files/upload").file(new MockMultipartFile("file","same.txt","text/plain",body)).param("knowledgeBaseId",otherKb.toString())).andExpect(status().isCreated()).andReturn();assertNotEquals(fileId.toString(),json.readTree(cross.getResponse().getContentAsString()).get("id").asText());mvc.perform(get("/api/files/"+fileId).param("knowledgeBaseId",otherKb.toString())).andExpect(status().isNotFound());}
-  finally {jdbc.update("DELETE FROM file_object WHERE tenant_id=?",bytes(otherTenant));jdbc.update("DELETE FROM knowledge_base WHERE id=?",bytes(otherKb));jdbc.update("DELETE FROM tenant WHERE id=?",bytes(otherTenant));jdbc.update("DELETE FROM `user` WHERE id=?",bytes(otherUser));}
+  try {var cross=mvc.perform(multipart("/api/files/upload").file(new MockMultipartFile("file","same.txt","text/plain",body)).param("knowledgeBaseId",otherKb.toString()).with(TestAuthSupport.bearer(otherUser,otherTenant))).andExpect(status().isCreated()).andReturn();assertNotEquals(fileId.toString(),json.readTree(cross.getResponse().getContentAsString()).get("id").asText());mvc.perform(get("/api/files/"+fileId).param("knowledgeBaseId",otherKb.toString())).andExpect(status().isNotFound());}
+  finally {jdbc.update("DELETE FROM file_object WHERE tenant_id=?",bytes(otherTenant));jdbc.update("DELETE FROM knowledge_base WHERE id=?",bytes(otherKb));jdbc.update("DELETE FROM tenant_member WHERE tenant_id=?",bytes(otherTenant));jdbc.update("DELETE FROM tenant WHERE id=?",bytes(otherTenant));jdbc.update("DELETE FROM `user` WHERE id=?",bytes(otherUser));}
   // Files are visible through a KB only after an actual DocumentVersion reference exists.
   mvc.perform(get("/api/files/"+fileId).param("knowledgeBaseId",kb.toString())).andExpect(status().isNotFound());
   UUID doc=UUID.randomUUID(),version=UUID.randomUUID();LocalDateTime now=LocalDateTime.now();DocumentEntity d=new DocumentEntity();d.setId(doc);d.setTenantId(tenant);d.setKnowledgeBaseId(kb);d.setDisplayName(tag);d.setStatus("UPLOADED");d.setCreatedBy(user);d.setCreatedAt(now);d.setUpdatedAt(now);documents.insert(d);
@@ -85,6 +89,6 @@ class FileObjectIntegrationTest {
   assertFalse(service.cleanupClaimed(id));
  }
  private Path storagePath(String key){return props.getStorageRoot().toAbsolutePath().normalize().resolve(key).normalize();}
- private void createTenantKb(UUID uId,UUID tId,UUID kId,String name){LocalDateTime n=LocalDateTime.now();UserEntity u=new UserEntity();u.setId(uId);u.setUsername(name);u.setEmail(name+"@test.invalid");u.setPasswordHash("test");u.setDisplayName(name);u.setStatus("ACTIVE");u.setCreatedAt(n);u.setUpdatedAt(n);users.insert(u);TenantEntity t=new TenantEntity();t.setId(tId);t.setName(name);t.setStatus("ACTIVE");t.setCreatedAt(n);t.setUpdatedAt(n);tenants.insert(t);KnowledgeBaseEntity k=new KnowledgeBaseEntity();k.setId(kId);k.setTenantId(tId);k.setName(name);k.setStatus("ACTIVE");k.setCreatedBy(uId);k.setCreatedAt(n);k.setUpdatedAt(n);kbs.insert(k);}
+ private void createTenantKb(UUID uId,UUID tId,UUID kId,String name){LocalDateTime n=LocalDateTime.now();UserEntity u=new UserEntity();u.setId(uId);u.setUsername(name);u.setEmail(name+"@test.invalid");u.setPasswordHash("test");u.setDisplayName(name);u.setStatus("ACTIVE");u.setCreatedAt(n);u.setUpdatedAt(n);users.insert(u);TenantEntity t=new TenantEntity();t.setId(tId);t.setName(name);t.setStatus("ACTIVE");t.setCreatedAt(n);t.setUpdatedAt(n);tenants.insert(t);TenantMemberEntity tm=new TenantMemberEntity();tm.setId(UUID.randomUUID());tm.setTenantId(tId);tm.setUserId(uId);tm.setRole("OWNER");tm.setStatus("ACTIVE");tm.setJoinedAt(n);tm.setCreatedAt(n);tm.setUpdatedAt(n);tenantMembers.insert(tm);KnowledgeBaseEntity k=new KnowledgeBaseEntity();k.setId(kId);k.setTenantId(tId);k.setName(name);k.setStatus("ACTIVE");k.setCreatedBy(uId);k.setCreatedAt(n);k.setUpdatedAt(n);kbs.insert(k);}
  private static String bytes(UUID id){return id.toString();}
 }

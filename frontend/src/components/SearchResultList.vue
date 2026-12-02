@@ -1,25 +1,25 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import { formatScore, readableMetadata, truncate } from '@/utils/format'
+import { formatScore, questionKeywords, readableMetadata, truncate } from '@/utils/format'
 import type { VectorSearchResult } from '@/types/vector'
 
 const props = defineProps<{
   results: VectorSearchResult[]
   loading?: boolean
-  /** 命中高亮用的关键词，只做纯文本包含判断，不改写内容。 */
+  /** 命中高亮用的提问文本，按 questionKeywords 分词后做纯文本包含判断，不改写内容。 */
   keyword?: string
   emptyText?: string
 }>()
+
+const keywords = computed(() => (props.keyword ? questionKeywords(props.keyword) : []))
 
 const items = computed(() =>
   props.results.map((item, index) => ({
     ...item,
     rank: index + 1,
     meta: readableMetadata(item.metadata),
-    highlighted: props.keyword
-      ? item.content.toLowerCase().includes(props.keyword.toLowerCase())
-      : false
+    highlighted: keywords.value.some((keyword) => item.content.toLowerCase().includes(keyword.toLowerCase()))
   }))
 )
 

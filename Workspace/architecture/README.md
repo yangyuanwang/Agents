@@ -1,5 +1,7 @@
 # 系统架构基线与实现状态
 
+功能视角的当前设计说明见 [`current-capabilities.md`](current-capabilities.md)，按当前源码描述已实现能力及其边界。
+
 本文分开记录 **Accepted 目标架构** 和 **当前代码实现**。Accepted 决策索引见 [`../decisions/README.md`](../decisions/README.md)；一致性冲突/PENDING 详见 [`consistency-analysis.md`](consistency-analysis.md)。架构决策已确认不等于功能已交付；反之，本文“已实现”也只描述代码现状，不代表 ADR-015/ADR-016 这些 Proposed 建议值已被确认。
 
 ## 1. 技术栈与模块
@@ -8,9 +10,9 @@
 
 - `frontend/src/views/`：Dashboard、Chat、Knowledge、Document/Chunks、Evaluation、Users、Tenants 页面。
 - `frontend/src/api/`：功能 API 与 SSE reader；`registry.ts` 用于页面状态提示，不覆盖所有 API 函数。
-- `frontend/src/stores/`：Pinia app/chat/system/tenant 状态；侧栏、会话和 tenantId 有 localStorage 本地状态。
-- `spring-ai-qdrant-rag/.../controller/`：`VectorController`（add/search）、`KnowledgeBaseController`、`FileController`、`DocumentController`、`ChunkController`（切片目录/删除/重索引）。
-- `.../service/`：`VectorService` + `RetrievalGate`（以 MySQL 为准的检索门禁）、`DocumentService`、`ChunkService`，以及 `service/parsing`、`service/chunking`、`service/processing`（解析、切片规划、任务租约与 Worker）。
+- `frontend/src/stores/`：Pinia app/chat/system/tenant 状态；侧栏会话和 tenantId 有 localStorage 本地状态，生成模式会话用 `serverId` 关联服务端记录。
+- `spring-ai-qdrant-rag/.../controller/`：`VectorController`（add/search）、`KnowledgeBaseController`、`FileController`、`DocumentController`、`ChunkController`（切片目录/删除/重索引）、`ConversationController`（创建/列表/详情）、`ChatController`（SSE 生成）。
+- `.../service/`：`VectorService` + `RetrievalGate`（以 MySQL 为准的检索门禁）、`DocumentService`、`ChunkService`、`ConversationService`（会话访问校验与消息/引用持久化）、`ChatService`（RAG Prompt、ChatModel 流与 SSE），以及 `service/parsing`、`service/chunking`、`service/processing`（解析、切片规划、任务租约与 Worker）。
 - `.../dto/`、`.../common/ApiExceptionHandler.java`：请求/响应 DTO、校验和当前异常响应。
 - `src/main/resources/application.yml`：模型 provider、Qdrant、MySQL、Actuator 与 `app.file.*`、`app.processing.*` 配置。
 
@@ -23,9 +25,10 @@ flowchart LR
  V --> A[Axios API]
  V --> S[fetch + ReadableStream SSE reader]
  A -->|Vite dev proxy| B[Spring Boot :8080]
- S -. POST chat/stream 当前无服务端路由 .-> B
- B --> C[Vector / KnowledgeBase / File / Document / Chunk Controller]
- C --> D[VectorService / DocumentService / ChunkService]
+ S -->|POST chat/stream| B
+ B --> C[Vector / KnowledgeBase / File / Document / Chunk / Conversation / Chat Controller]
+ C --> D[VectorService / DocumentService / ChunkService / ConversationService / ChatService]
+ D --> L[ChatModel stream]
  D --> E[Spring AI VectorStore / EmbeddingModel]
  E --> Q[(Qdrant 固定 knowledge_base Collection)]
  D --> G[MyBatis-Plus Mapper]
@@ -39,7 +42,7 @@ flowchart LR
  B --> H[Actuator health / info]
 ```
 
-处理链路的业务表访问已通过 MyBatis-Plus Mapper 落地；认证、授权、Chat 持久化仍未实现，租户/创建者 UUID 仍是请求参数。
+处理链路的业务表访问已通过 MyBatis-Plus Mapper 落地；Chat 会话、消息和 citation 也已写入 MySQL。**V1.0 P0（2026-11-29）已实现认证与授权**：Spring Security + JWT（HS256，access 15 分钟 / refresh 30 天轮换 + 重用撤销）、`/api/auth/*` 五接口、租户/成员管理（`/api/admin/tenants`、`/api/tenants/{id}/members`、owner-transfer、switch）、SYSTEM_ADMIN 用户管理（`/api/admin/users` + 部署引导）与 KB 成员授权（NEW-KB-1）；全部业务接口从 JWT Principal 解析身份并经 `AccessControlService` 实时校验租户/KB 授权，请求参数中的 tenantId/userId 已删除。新增接口采用 ADR-010 envelope `{code,message,data,traceId}` + TraceIdFilter + `ErrorCode`/`BusinessException`。SSE 断线恢复/去重/取消、部分答案持久化、多轮上下文、评估与 Dashboard 统计仍未实现。
 
 开发代理默认 `http://localhost:8080`（`frontend/vite.config.ts`）。Qdrant Compose 映射 HTTP 6333、gRPC 6334，并持久化到命名卷。生产部署拓扑按 ADR-011 目标规划，尚未实现。
 
@@ -47,21 +50,26 @@ flowchart LR
 
 | 页面/模块 | 当前后端能力 | 状态 |
 |---|---|---|
+| 登录/认证 | `/api/auth/login|refresh|logout|me|change-password` | 已实现（AUTH-01）：Argon2id、失败锁定、refresh 轮换/重用检测、改密撤销全部设备、HttpOnly refresh Cookie；SYSTEM_ADMIN 由 `BOOTSTRAP_ADMIN_*` 环境变量引导，关闭公开注册。 |
+| 用户管理 | `/api/admin/users`（SYSTEM_ADMIN） | 已实现：创建/重置一次性初始密码、启停、软删除（OWNER 转让前置检查）。 |
+| 租户/成员管理 | `/api/admin/tenants`、`/api/tenants`、`/api/tenants/{id}/members`、`/invitations/{token}/accept`、`/owner-transfer`、`/switch` | 已实现（TEN-01/NEW-TEN-1..3）：slug 唯一、一次性邀请令牌 7 日、最后 OWNER 保护、单事务 OWNER 转让、活动租户换发 token。 |
+| KB 成员授权 | `/api/knowledge-bases/{id}/members` | 已实现（NEW-KB-1）：KB_ADMIN/EDITOR/VIEWER，授权每请求实时生效。 |
 | Dashboard/顶栏 | `GET /actuator/health`、`GET /actuator/info` | 当前已配置暴露并由前端调用；`health.show-details: always`，生产访问策略须落实 ADR-010。统计聚合未实现。 |
-| Document 手工向量写入 | `POST /api/vector/add` | 单条 Document 文本向量写入；不是文件上传/解析。写入的点没有 chunk 关联，检索门禁按透传处理。 |
-| Chunks、Chat 引用检索、Evaluation | `POST /api/vector/search` | topK 相似度检索，按请求 tenantId 做 metadata filter，再经 `RetrievalGate` 以 MySQL 索引/版本/文档状态过滤。 |
-| 切片目录与管理 | `GET /api/documents/{id}/chunks`、`DELETE /api/chunks/{id}`、`POST /api/chunks/{id}/reindex` | 已实现：MySQL `chunk` 分页 + `chunk_vector` 索引状态；删除先停索引再删点，被 citation 引用的保留正文；reindex 只登记任务。 |
-| 知识库 / 文件 / 文档 / 版本 | `KnowledgeBaseController`、`FileController`、`DocumentController` | 元数据 CRUD、上传去重、版本与活动版本切换已实现；租户/KB 授权仍是开发期参数，未按 ADR-001~003 落地。 |
+| Document 手工向量写入 | `POST /api/vector/add` | 仅租户 OWNER/ADMIN；tenantId 从 Principal 注入；写入的点没有 chunk 关联，检索门禁按透传处理。 |
+| Chunks、Chat 引用检索、Evaluation、仅检索对话 | `POST /api/vector/search` | topK 相似度检索，按 Principal 租户做 metadata filter，再经 `RetrievalGate` 过滤（DR-12：仅活动版本）。 |
+| Chat / 会话 | `POST /api/conversations`、`GET /api/conversations`、`GET /api/conversations/{id}`、`POST /api/chat/stream` | 已实现真实 RAG 检索 + ChatModel 流式回答、SSE 五类事件、消息/citation 持久化；会话归属 Principal 用户，KB 授权 VIEWER+。仍无会话删除、断线恢复/去重/部分答案持久化。 |
+| 切片目录与管理 | `GET /api/documents/{id}/chunks`、`DELETE /api/chunks/{id}`、`POST /api/chunks/{id}/reindex` | 已实现（KB VIEWER+/EDITOR+ 授权）：MySQL `chunk` 分页 + `chunk_vector` 索引状态；删除先停索引再删点，被 citation 引用的保留正文。 |
+| 知识库 / 文件 / 文档 / 版本 | `KnowledgeBaseController`、`FileController`、`DocumentController` | 元数据 CRUD、上传去重、版本与活动版本切换已实现；授权按 ADR-001~003 + DR-07 落地（读 VIEWER+、写 EDITOR+、KB 配置 KB_ADMIN+）。 |
 | 文档处理流水线 | `processing_task` + `DocumentProcessingWorker` | 解析→切片→embedding→索引→版本 COMPLETED 已实现（ADR-015/016 为 Proposed 待复核）；无独立取消入口，`CANCELLED` 未产生。 |
-| Chat/评估/用户/租户管理 | 前端契约或页面 | 后端无对应业务 Controller，未实现。 |
+| 评估 | 前端契约或页面 | 后端无对应业务 Controller，未实现。 |
 
-当前 add 请求 `{id,content,tenantId,category}`，字段非空，成功 201 `{id,status}`；search 请求 `{query,tenantId,topK}`，topK 1..100，响应 `[{id,content,score,metadata}]`。`VectorService` 未做认证/资源授权，tenantId 来自客户端。当前错误 Advice 校验失败为 `{timestamp,error}`，其他异常为 `{timestamp,error,message}`；尚未实现 ADR-010 的统一 `{code,message,data,traceId}` envelope、traceId、业务异常、审计及限流。
+当前 add 请求 `{id,content,category}`（tenantId 由服务端注入），成功 201 `{id,status}`；search 请求 `{query,topK}`，topK 1..100，响应 `[{id,content,score,metadata}]`。所有业务接口要求 Bearer JWT，授权经 `AccessControlService` 实时校验。错误体：旧接口校验失败为 `{timestamp,error}`，其他异常为 `{timestamp,error,message}`；新增接口（auth/tenants/admin/kb-members）为 ADR-010 envelope `{code,message,data,traceId}` + 错误 `{timestamp,code,message,traceId}`，由 `TraceIdFilter`/`ErrorCode`/`BusinessException` 支撑。审计落库与生产级限流仍未实现。
 
-## 4. 目标安全/授权边界（ADR-001/002/003/010）
+## 4. 安全/授权边界（ADR-001/002/003/010；P0 已实现，细节仍 PENDING）
 
-Accepted 目标：全局 User、多租户 TenantMember；Spring Security + JWT；TenantMember 角色 OWNER/ADMIN/MEMBER；OWNER/ADMIN 拥有租户内 KB 管理权限，MEMBER 需 KnowledgeBaseMember 明确授权。所有受保护资源通过可信身份和数据库权限服务端校验，客户端 tenantId/userId 不能作为授权依据。系统级管理员边界、KB 角色矩阵和 token 生命周期仍 PENDING。
+Accepted 目标：全局 User、多租户 TenantMember；Spring Security + JWT；TenantMember 角色 OWNER/ADMIN/MEMBER；OWNER/ADMIN 拥有租户内 KB 管理权限，MEMBER 需 KnowledgeBaseMember 明确授权。所有受保护资源通过可信身份和数据库权限服务端校验，客户端 tenantId/userId 不能作为授权依据。
 
-目标请求链：认证得到 Principal → 校验 TenantMember → 校验 KB 归属和 KnowledgeBaseMember → 产生可信 tenant/kb scope → 调用业务/向量层。Qdrant Payload Filter 必须由服务端使用可信 scope 构造，不替代业务授权。以上尚未在当前代码实现。
+当前实现：`SecurityConfig`（无状态、Bearer filter、匿名仅放行 login/refresh/logout 与 /actuator/health）+ `JwtAuthenticationFilter`（每请求核对 user 状态，禁用即刻拒绝）+ `AccessControlService`（requireTenantRole / requireKnowledgeBaseAccess / requireDocumentAccess，OWNER/ADMIN 直通、MEMBER 显式 KB 授权、角色每请求查库）。请求链已按目标落地：JWT Principal → TenantMember ACTIVE → KB 归属与 KB 角色 → 业务调用；Qdrant Payload Filter 由服务端用可信租户构造。KB 角色矩阵按 DR-07 产品决策实现（KB_ADMIN/EDITOR/VIEWER 与租户角色取交集），ADR-003 的矩阵 PENDING 状态不变；审计落库、生产级 IP 限流（当前仅登录内存滑窗）与 Actuator 生产暴露收紧仍未完成。
 
 ## 5. Accepted RAG/文档/向量架构边界
 
@@ -90,9 +98,9 @@ ADR-009 列出的阶段名是处理流水线阶段基线；不应全部塞进同
 
 Document 逻辑删除生效后，新的检索响应必须立即排除该 Document 的 Chunk，不得等待 Qdrant 异步物理删除。MySQL 与 Qdrant 没有共同事务；实现必须以权威业务删除/active-version 状态进行服务端检索门禁，并以幂等重试清理 Qdrant。使用 MySQL 后过滤、权威 active 集合或其他等效方法属于实现选择；ADR 已确认的语义不能被异步清理窗口削弱。历史 Citation 展示/删除保留细则 PENDING。
 
-当前实现采用「检索后过滤」：`RetrievalGate` 用点 ID 批查 `chunk`/`chunk_vector`/`document_version`/`document`，丢弃 `INDEX_NOT_READY`、`CHUNK_MISSING`、`VERSION_UNAVAILABLE`、`NOT_ACTIVE_VERSION`、`DOCUMENT_DELETED`。逐条判定顺序是：没有 `chunkId` 的旧手工点直接透传；`chunk` 行不存在 → `CHUNK_MISSING`；`document_version` 行不存在或状态为 `DELETED/CANCELLED` → `VERSION_UNAVAILABLE`；文档不存在、`deleted_at` 非空或 `status=DELETED` → `DOCUMENT_DELETED`；`chunk_vector.index_status` 不是 `INDEXED`（含缺行）→ `INDEX_NOT_READY`；**仅当文档已设置 `active_version_id`** 且命中版本不是它时才判 `NOT_ACTIVE_VERSION`。也就是说「活动版本」只在文档已激活过版本时才是门禁条件，从未激活过的文档仍会放行它已索引的版本——这与 ADR-006/ADR-012「只检索活动版本」的目标语义存在缺口，已登记为待确认策略，不是已确认行为。删除切片时先置 `DELETED` 再删点，点删除未确认则登记 `DELETE_CHUNK_INDEX` 重试。该门禁尚无认证/授权参与，`tenantId` 仍是客户端输入。
+当前实现采用「检索后过滤」：`RetrievalGate` 用点 ID 批查 `chunk`/`chunk_vector`/`document_version`/`document`，丢弃 `INDEX_NOT_READY`、`CHUNK_MISSING`、`VERSION_UNAVAILABLE`、`NOT_ACTIVE_VERSION`、`DOCUMENT_DELETED`。逐条判定顺序是：没有 `chunkId` 的旧手工点直接透传；`chunk` 行不存在 → `CHUNK_MISSING`；`document_version` 行不存在或状态为 `DELETED/CANCELLED` → `VERSION_UNAVAILABLE`；文档不存在、`deleted_at` 非空或 `status=DELETED` → `DOCUMENT_DELETED`；`chunk_vector.index_status` 不是 `INDEXED`（含缺行）→ `INDEX_NOT_READY`；**命中版本不等于文档 `active_version_id`（含从未激活的文档，`active_version_id IS NULL`）→ `NOT_ACTIVE_VERSION`（DR-12，APPROVED_PRODUCT_DECISION，2026-11-29 实现收紧，此前从未激活的文档会放行其已索引版本）**。删除切片时先置 `DELETED` 再删点，点删除未确认则登记 `DELETE_CHUNK_INDEX` 重试。检索的租户范围由 JWT Principal 构造 Qdrant filter，门禁与授权在每请求实时校验。
 
-## 6. 目标 RAG 流程（尚未实现的部分标记）
+## 6. 目标 RAG 流程与当前实现边界
 
 ```mermaid
 flowchart TD
@@ -120,11 +128,11 @@ flowchart TD
  DELETE --> CLEAN[异步清理 File/Qdrant + 重试/对账]
 ```
 
-已实现子链路：知识库/文件/文档/版本元数据 API，以及「`processing_task` → Worker 租约领取 → PDFBox/POI/UTF-8 解析 → `ChunkPlanningService` 切片 → `ChunkIndexService` 写 Qdrant + `chunk_vector` → 版本置 COMPLETED」，检索侧由 `RetrievalGate` 做 MySQL 权威门禁。JWT、TenantMember/KB 授权、按 Profile 的多 Collection 路由与迁移、ChatModel 调用、服务端 SSE、会话与引用生成（`citation` 表已被索引清理逻辑读取，但没有写入方）、评估与租户/用户管理仍未实现。
+已实现子链路：知识库/文件/文档/版本元数据 API，以及「`processing_task` → Worker 租约领取 → PDFBox/POI/UTF-8 解析 → `ChunkPlanningService` 切片 → `ChunkIndexService` 写 Qdrant + `chunk_vector` → 版本置 COMPLETED」，检索侧由 `RetrievalGate` 做 MySQL 权威门禁。Chat 侧已实现「会话访问校验 → 用户消息落库 → 当前 KB 有效 Profile → Qdrant tenant/KB/profile filter → RetrievalGate + 文档/版本归属复核 → Prompt → ChatModel.stream → 助手消息与 citation 同事务落库 → done」，事件名固定为五类，失败或断连不写 COMPLETED 助手消息。JWT、TenantMember/KB 授权、按 Profile 的多 Collection 路由与迁移、SSE 断线恢复/去重/取消、部分答案持久化、多轮上下文、评估与租户/用户管理仍未实现。
 
-## 7. SSE 目标
+## 7. SSE 实现
 
-ADR-008 已确认事件名 `message_start`、`delta`、`citation`、`done`、`error`，消息生成期间缓冲并批量持久化，完成时确保完整落库。当前前端 `src/utils/sse.ts` 只有 POST fetch/readable stream parser，没有服务端接口。事件 payload、event ID、顺序细节、断线续传/重复事件、生成取消和部分答案状态仍 PENDING。
+`POST /api/chat/stream` 已按 ADR-008 的事件名实现 `message_start`、`delta`、`citation`、`done`、`error`，`data` 为 camelCase JSON；前端 `src/utils/sse.ts` 用 POST fetch/readable stream 解析。服务端在生成期间缓冲回答，完整结束后同一事务写入助手消息和 citations，成功后才发 `done`；检索/模型/落库失败发 `error`，客户端断开则停止并清理订阅，不写 COMPLETED 助手消息。`citation` 的 `score` 只在事件中返回，数据库 citation 表没有该列。SSE 超时 300 秒。ADR-008 中仍 PENDING 的断线恢复/续传、事件去重、显式取消、部分答案/STREAMING 状态、Chat/Citation 保留策略未实现。详见 `../integration/frontend-backend-contract.md` 第 7 节。
 
 ## 8. 关联文档
 

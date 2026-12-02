@@ -28,7 +28,7 @@ $env:QDRANT_API_KEY = "fa7ee563ea8cba7e5122a31415dbd9f8"
 $env:QDRANT_COLLECTION = "knowledge_base"
 
 # --- MySQL local ---
-$env:MYSQL_URL = "jdbc:mysql://127.0.0.1:3306/rag?useSSL=false&serverTimezone=Asia/Shanghai"
+$env:MYSQL_URL = "jdbc:mysql://127.0.0.1:3306/rag?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai"
 $env:MYSQL_USER = "root"
 $env:MYSQL_PASSWORD = "123456"
 

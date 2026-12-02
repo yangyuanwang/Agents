@@ -16,6 +16,13 @@ public class TenantMemberEntity {
     private String role;
     @TableField("status")
     private String status;
+    @TableField("invited_by")
+    private UUID invitedBy;
+    /** 一次性邀请令牌的 SHA-256 十六进制；激活后清空。 */
+    @TableField("invitation_token_hash")
+    private String invitationTokenHash;
+    @TableField("invitation_expires_at")
+    private LocalDateTime invitationExpiresAt;
     @TableField("joined_at")
     private LocalDateTime joinedAt;
     @TableField("created_at")
@@ -37,6 +44,15 @@ public class TenantMemberEntity {
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+
+    public UUID getInvitedBy() { return invitedBy; }
+    public void setInvitedBy(UUID invitedBy) { this.invitedBy = invitedBy; }
+
+    public String getInvitationTokenHash() { return invitationTokenHash; }
+    public void setInvitationTokenHash(String invitationTokenHash) { this.invitationTokenHash = invitationTokenHash; }
+
+    public LocalDateTime getInvitationExpiresAt() { return invitationExpiresAt; }
+    public void setInvitationExpiresAt(LocalDateTime invitationExpiresAt) { this.invitationExpiresAt = invitationExpiresAt; }
 
     public LocalDateTime getJoinedAt() { return joinedAt; }
     public void setJoinedAt(LocalDateTime joinedAt) { this.joinedAt = joinedAt; }

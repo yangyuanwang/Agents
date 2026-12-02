@@ -4,4 +4,5 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 
-public record VectorSearchRequest(@NotBlank String query, @NotBlank String tenantId, @Min(1) @Max(100) int topK) {}
+/** 相似度检索；租户范围由服务端按 JWT Principal 决定，不接受客户端指定。 */
+public record VectorSearchRequest(@NotBlank String query, @Min(1) @Max(100) int topK) {}

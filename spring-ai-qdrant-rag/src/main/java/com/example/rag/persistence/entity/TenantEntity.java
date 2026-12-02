@@ -10,6 +10,9 @@ public class TenantEntity {
     private UUID id;
     @TableField("name")
     private String name;
+    /** 租户短标识；唯一索引 uq_tenant_slug，新租户必须提供（TEN-01）。 */
+    @TableField("slug")
+    private String slug;
     @TableField("status")
     private String status;
     @TableField("created_at")
@@ -24,6 +27,9 @@ public class TenantEntity {
 
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
+
+    public String getSlug() { return slug; }
+    public void setSlug(String slug) { this.slug = slug; }
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }

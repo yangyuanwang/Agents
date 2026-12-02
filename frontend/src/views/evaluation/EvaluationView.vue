@@ -75,7 +75,7 @@ async function run() {
     const item = usable[index]
     const started = performance.now()
     try {
-      const hits = await searchVectors({ query: item.question, tenantId: tenant.tenantId, topK: config.topK })
+      const hits = await searchVectors({ query: item.question, topK: config.topK })
       const judgement = judgeHit(hits, item.expect)
       results.value.push({
         caseId: item.id,

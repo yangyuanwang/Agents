@@ -12,7 +12,11 @@ export interface StreamHandlers {
   onOpen?: (status: number, contentType: string) => void
 }
 
-const PENDING_STATUS = [404, 405, 415, 501]
+/**
+ * /api/chat/stream 已实现，404 表示会话不存在/越权等真实业务错误，
+ * 不能再被当成“接口待开发”；只有路由/媒体类型层面缺失才视为待开发。
+ */
+const PENDING_STATUS = [405, 415, 501]
 
 /** 把一个 SSE 事件块（已按空行切好）解析成 event/data。 */
 export function parseSseBlock(block: string): SseEvent | null {
@@ -86,16 +90,17 @@ export async function streamSse(
   if (!response.ok) {
     const pending = PENDING_STATUS.includes(response.status)
     let detail = ''
+    let message = pending ? `对话接口尚未实现（HTTP ${response.status}）` : `对话接口返回 HTTP ${response.status}`
     try {
       const text = await response.text()
-      detail = text.slice(0, 200)
+      detail = text.slice(0, 500)
+      // ApiExceptionHandler 统一返回 {timestamp,error,message}，优先展示真实业务错误。
+      const payload = JSON.parse(text) as { error?: string; message?: string }
+      message = payload.message || payload.error || message
     } catch {
-      detail = ''
+      // 非 JSON 错误体保留状态码文案。
     }
-    throw new ApiError(
-      pending ? `对话接口尚未实现（HTTP ${response.status}）` : `对话接口返回 HTTP ${response.status}`,
-      { status: response.status, pending, detail }
-    )
+    throw new ApiError(message, { status: response.status, pending, detail })
   }
 
   if (!response.body) {
@@ -113,34 +118,43 @@ export async function streamSse(
   const decoder = new TextDecoder('utf-8')
   let buffer = ''
 
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) {
-      break
-    }
-    buffer += decoder.decode(value, { stream: true })
-    // 统一换行，避免 \r\n 被切成两个数据块时漏掉分隔符。
-    buffer = buffer.replace(/\r\n/g, '\n')
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) {
+        break
+      }
+      buffer += decoder.decode(value, { stream: true })
+      // 统一换行，避免 \r\n 被切成两个数据块时漏掉分隔符。
+      buffer = buffer.replace(/\r\n/g, '\n')
 
-    // SSE 以空行分隔事件，末尾不完整的一段留在 buffer 里等下一个数据块。
-    let boundary = buffer.indexOf('\n\n')
-    while (boundary !== -1) {
-      const block = buffer.slice(0, boundary)
-      buffer = buffer.slice(boundary + 2)
-      const parsed = parseSseBlock(block)
+      // SSE 以空行分隔事件，末尾不完整的一段留在 buffer 里等下一个数据块。
+      let boundary = buffer.indexOf('\n\n')
+      while (boundary !== -1) {
+        const block = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        const parsed = parseSseBlock(block)
+        if (parsed) {
+          onEvent(parsed)
+        }
+        boundary = buffer.indexOf('\n\n')
+      }
+    }
+
+    const tail = buffer.trim()
+    if (tail) {
+      const parsed = parseSseBlock(tail)
       if (parsed) {
         onEvent(parsed)
       }
-      boundary = buffer.indexOf('\n\n')
     }
-  }
-
-
-  const tail = buffer.trim()
-  if (tail) {
-    const parsed = parseSseBlock(tail)
-    if (parsed) {
-      onEvent(parsed)
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw new ApiError('生成已中断', { pending: false })
     }
+    throw error
+  } finally {
+    // onEvent 抛出（如 error 事件）或用户中断时也要释放连接，避免读流悬挂。
+    void reader.cancel().catch(() => undefined)
   }
 }

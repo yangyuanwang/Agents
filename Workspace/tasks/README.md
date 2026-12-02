@@ -8,12 +8,14 @@
 - 一致性分析 C1-C5 已协调为实现约束或保留 PENDING，详见 [`../architecture/consistency-analysis.md`](../architecture/consistency-analysis.md)。
 - 数据库文档仍是逻辑模型草案，不是最终 ER/DDL。
 
-## 阶段 1：基础工程与认证授权
+## 阶段 1：基础工程与认证授权（✅ 核心已实现，2026-11-29）
 
-- 实现 Spring Security + JWT、User 和 TenantMember 认证/会话链路。
-- 实现租户与 KB 授权上下文，所有业务 API 依据可信身份校验，拒绝信任请求 tenantId/userId。
-- 落实统一 API envelope、traceId、错误体系、审计、限流和 Actuator 最小端点。
-- 前置：Token 生命周期、系统管理员边界、KB role matrix 等 PENDING 安全细节；由负责人确认后实现。
+- ✅ Spring Security + JWT（HS256，access 15 分钟 / refresh opaque 30 天轮换 + 重用撤销整族 + HttpOnly Cookie）；`/api/auth/*` 五接口（NEW-AUTH-1..5）；Argon2id；连续失败锁定；登录内存滑窗限流（非生产级）。
+- ✅ 租户与 KB 授权上下文：全部业务 API 从 JWT Principal 解析身份（`AccessControlService` 每请求实时校验），请求参数中的 tenantId/userId 已删除；KB 成员授权（NEW-KB-1）落地；OWNER/ADMIN/MEMBER 与 KB_ADMIN/EDITOR/VIEWER 两层取交集（DR-06/07 产品决策）。
+- ✅ 租户/成员/SYSTEM_ADMIN 管理面（NEW-TEN-1..3、`/api/admin/users`）：slug 唯一、一次性邀请令牌、最后 OWNER 保护、单事务 OWNER 转让、一次性初始密码、部署引导（`BOOTSTRAP_ADMIN_*`）。
+- ✅ ADR-010 envelope `{code,message,data,traceId}`（新增接口）+ TraceIdFilter + ErrorCode/BusinessException；旧接口响应格式不变。
+- ⚠️ 未完成：审计落库（audit_log 表就绪但未写入）、生产级 IP 限流、Actuator 生产暴露收紧、refresh 令牌清理任务。
+- 前置已按 DR-01~07 关闭；实现证据见 [`../requirements/README.md`](../requirements/README.md) 验证边界。
 
 ## 阶段 2：MySQL 业务模型与知识库管理
 
@@ -36,6 +38,7 @@
 - ⚠️ 按 Profile 写入独立 Collection：未实现，配置只支持一个 Collection，指向其他 Collection 的 profile 会被 `PROFILE_COLLECTION_UNSUPPORTED` 拒绝；新版验证后切 active、失败保留旧版本已实现。
 - ✅ Document/Chunk 逻辑删除后检索立即过滤（`RetrievalGate`），再异步清理 Qdrant/文件并重试对账（`DELETE_CHUNK_INDEX`/`DELETE_DOCUMENT_INDEX` 任务）。
 - ✅ 前端切片目录页接入 `chunk.list`/`chunk.delete`/`chunk.reindex`。
+- ✅ DR-12 门禁收紧（2026-11-29）：`RetrievalGate` 只放行活动版本，`active_version_id IS NULL` 的文档返回零结果（`NOT_ACTIVE_VERSION`）；`chunkId==null` 的旧手工片段仍透传（不属于新模型）。
 - 待办：解析与切片参数的压测复核（ADR-015）、租约/批量/并发取值复核（ADR-016）、ChunkVector 逻辑持久化形态与 Profile 迁移增量同步仍 PENDING。
 
 ### 阶段 4 真实链路运行验证（2026-11-26，非压测）
@@ -51,13 +54,48 @@
 - 重试证据（用户既有 PDF，版本 `4fd9e095-...`）：任务 `2d1abf27-...` 最终 `SUCCEEDED` 且 `attempt_count=2 / max_attempts=3`，证明首次失败后租约到期重放成功；但 `checkpoint` 为空、成功态不保留首错原因，排障只能靠日志——属可观测性缺口，待 ADR-016 复核时一并决定。
 - 未验证/残留：`FileObject` 仍为 `AVAILABLE` 且磁盘副本保留（文档删除不触发物理清理，对账逻辑本就未实现）；`document_version` 在文档删除后仍为 `COMPLETED`、`retired_at` 为空；DOCX/PDF 表格顺序、并发 Worker 抢占、Qdrant 不可用时的重试与真实多 Collection 路由均未验证。
 
+## 后续治理与发布前事项（不阻塞其他业务模块开发）
 
-## 阶段 5：Chat/RAG、Citation 与 SSE
+阶段 4 的单文档真实上传→处理→索引→检索→删除链路已完成运行验证。以下工作保留到后续治理/发布准备阶段；继续开发其他业务模块时，不应将其描述为已完成，也不得把本地开发身份当作认证授权。
 
-- 会话和消息持久化，访问时重验 tenant/user/KB 权限。
-- 实现 query embedding、profile 路由、强制 metadata filter、删除状态门禁、Prompt 与 ChatModel。
-- 实现已确认事件名 `message_start`、`delta`、`citation`、`done`、`error`，缓冲并批量落库。
-- 前置：SSE 断线恢复/事件去重、Chat 与 Citation 保留策略、具体模型供应商等 PENDING。
+### 后续阶段处理
+
+- [ ] **认证与租户/知识库授权**：按 ADR-001～003 落实 Spring Security + JWT、可信身份上下文和 KB 角色校验。实施前由负责人确认 Token 生命周期、系统管理员边界及 KB role matrix；当前客户端传入的 `tenantId`、`knowledgeBaseId` 不是授权边界。
+- [ ] **复核 ADR-015（解析与切片）**：使用代表性中文工业文档评估 PDF/DOCX 顺序、切片质量与检索效果，再决定是否接受/调整目标长度、重叠、上限等 Proposed 参数。当前单份 Markdown 成功不等于参数已压测或 ADR 已 Accepted。
+- [ ] **复核 ADR-016（任务租约与一致性）**：对并发领取、租约过期、Worker 崩溃、Qdrant 不可用、重试退避及删除竞争进行故障/压力验证，再决定是否接受/调整 Proposed 参数。
+- [ ] **确认未激活版本检索规则**：当 `active_version_id IS NULL` 时当前门禁允许已索引版本参与检索；是否要求仅检索活动版本仍为 PENDING，需产品/负责人确认，不由实现自行定规则。
+- [ ] **处理任务失败可观测性**：评估将首轮失败原因/error_code 持久化到 `processing_task.checkpoint` 或专用字段的方案；当前某次重试成功记录未保留首错原因，排障依赖应用日志。确定字段前不得直接修改数据库结构。
+- [ ] **生命周期和一致性补齐**：明确文档逻辑删除后 `DocumentVersion` 状态/`retired_at`、FileObject 引用清理、失败补偿与 MySQL/Qdrant 周期对账策略；当前验证只证明该次任务路径，不代表完整清理治理已完成。
+- [ ] **补充故障与并发验收**：DOCX/PDF 表格顺序、并发 Worker 抢占、Qdrant 不可用后的恢复及多 Collection 路由尚未验证。多 Collection 当前明确不支持，其他 Collection 的 profile 会被拒绝。
+
+### 发布前必须完成（继续本地开发时不阻塞）
+
+- [ ] **保护本地上传数据**：将运行期文件目录 `spring-ai-qdrant-rag/data/` 纳入 Git 忽略规则，检查 Git 暂存区和提交内容，确保包含个人信息的本地上传文件不会提交。若目录中存在需保留的唯一用户数据，先确认备份后再调整清理策略；不得在开发期间擅自删除。
+- [ ] **治理 Qdrant 凭据**：检查 `application.yml` 中的 `QDRANT_API_KEY` 默认值是否为真实凭据、是否进入 Git 历史；如已泄露/提交，发布前轮换，并改由受控环境配置注入。不要在没有替代本机配置前简单移除默认值导致开发服务无法启动。
+- [ ] **部署与恢复验收**：在发布前确认秘密管理、备份保留、MySQL/文件存储/Qdrant 联合备份及恢复演练，按 ADR-011 和阶段 7 完成。
+- [ ] **容量与性能验收**：按 ADR-013 定义负载和统计口径，验证 API、Worker、Embedding/LLM 并发及目标 SLO；当前单文档运行验证不是容量验收。
+
+
+## 阶段 5：Chat/RAG、Citation 与 SSE（✅ 已实现核心范围，PENDING 未关闭）
+
+- ✅ 会话创建/列表/详情与 USER/ASSISTANT 消息持久化；访问时按开发期 tenant/user 重验 `tenant_member.status=ACTIVE` 和 KB 归属。⚠️ 未接入正式认证，tenantId/userId 仍是客户端输入，不构成生产级授权。
+- ✅ 复用 `VectorService.searchKnowledgeBase`：当前 KB 有效 embedding profile、Qdrant tenant/KB/profile filter、`RetrievalGate` MySQL 门禁，并额外核对 chunk/version/document 归属、删除状态和活动版本。
+- ✅ Prompt 只使用本次真实检索且进入上下文的资料；`citation` 仅来自这些资料，数据库落 document/version/chunk 与标题/摘录/定位快照，不生成虚构引用。citation 表没有 score 列，分数只在 SSE 事件返回。
+- ✅ 已确认事件名 `message_start`、`delta`、`citation`、`done`、`error`；回答完整结束后助手消息 + citations 同事务落库再发 `done`，失败/断连不写 COMPLETED 助手消息。
+- ✅ `POST /api/conversations`、`GET /api/conversations`、`GET /api/conversations/{id}`、`POST /api/chat/stream` 已接入前端生成模式；侧栏历史仍为 localStorage。
+- ⚠️ 未实现：会话删除接口、SSE 断线恢复/续传/事件去重/显式取消、部分答案/STREAMING 持久化、多轮历史上下文、模型供应商选择、Chat/Citation 保留策略。ADR-008 这些 PENDING 不由实现自行补规则。
+
+### 阶段 5 真实链路验证（2026-11-26，非压测）
+
+以下证据来自本机真实 MySQL、Qdrant 与 Ollama `qwen2.5:0.5b`，未用 Mock/内存集合替代回答或检索：
+
+- 自动化：`ChatRagIntegrationTest` 1/1 通过；全量 34 项测试通过。测试 fixture 使用独立 UUID 租户/用户/KB/文档/版本/切片，写入真实 Qdrant 点；覆盖 SSE 顺序、数据库消息与 citation 一致性、跨租户/跨 KB/无成员 403/404，以及 `DISABLED` 索引、文档删除、版本删除、非活动版本门禁；`@AfterEach` 按依赖顺序只清理自身数据。
+- 正常生成：`POST /api/chat/stream` 返回 `message_start`、5 条 `citation`、526 个 `delta`、`done(COMPLETED)`；数据库 USER 问题、ASSISTANT 回答、model_name 和 5 条 citation 的 document/version/chunk/rank 与事件一致；详情接口返回同一批消息与引用。
+- 模型不可用：将配置模型改为不存在的名称后，真实 Ollama 返回 404，SSE 以 `error(code=MODEL_FAILED)` 结束，MySQL 只有 USER 消息，没有伪造 ASSISTANT/COMPLETED。
+- Qdrant 不可用：使用错误 Qdrant API key 时，真实返回 403/PERMISSION_DENIED，SSE 以 `error(code=RETRIEVAL_FAILED)` 结束，未写助手消息。
+- 客户端断连：生成中中断请求后，数据库只留 USER 消息；修复异常处理器后不再出现 `No converter ... text/event-stream` 或 ERROR 日志，也没有 COMPLETED 助手消息。
+- 前端联调（浏览器）：生成模式加载真实 KB，`POST /api/conversations` 201、`POST /api/chat/stream` 200，USER 消息落库；手动停止后页面显示“生成已中断”，无 ASSISTANT/citation。该次运行使用的是 `application.yml` 默认 `OLLAMA_CHAT_MODEL=llama3.2`，本机未安装该模型且 Ollama 请求未返回，故未观察到 `done`；成功 SSE 用例使用 `OLLAMA_CHAT_MODEL=qwen2.5:0.5b` 完成。模型选择仍 PENDING，不能把默认值当作已验证能力。
+- 清理：运行期测试会话、消息、citation 已删除；验证终态 `chat_session`/`chat_message`/`citation` 无测试残留，未修改既有用户数据或向量。
 
 ## 阶段 6：生命周期、配额与治理
 
@@ -79,4 +117,4 @@
 
 ## 依赖关系与约束
 
-认证/租户权限先于任何真实多租户业务；数据库迁移前先完成逻辑模型和 PENDING 取舍；文件/任务为解析和切片前置；Chunk/Profile 映射和增量机制先于安全迁移；有检索索引及权限门禁后再完成 Chat/RAG；数据生命周期和联合备份需覆盖新增存储。不得在本阶段执行数据库设计、建表或迁移。
+认证/租户权限仍先于任何真实多租户上线；数据库迁移前先完成逻辑模型和 PENDING 取舍；文件/任务为解析和切片前置；Chunk/Profile 映射和增量机制先于安全迁移。Chat/RAG 已在开发期身份 + 现有检索门禁上实现，正式认证接入后必须把 tenantId/userId 入参替换为可信 Principal 并重验会话访问；数据生命周期和联合备份需覆盖新增存储。不得在本阶段执行数据库设计、建表或迁移。

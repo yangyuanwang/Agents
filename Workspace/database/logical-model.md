@@ -68,7 +68,7 @@ ER 图表达逻辑关系，不代表已批准外键实现。KnowledgeBase 的 `a
 
 ## 3. 数据类型约定
 
-字段类型均为 **MySQL 类型建议**，不是 DDL。示例主键建议 UUID，以 `BINARY(16)` 存储；若选择 `CHAR(36)`、雪花 ID 或其他方式，需统一全库并确认索引/兼容影响。时间建议统一 UTC `DATETIME(3)`，展示层转换时区。金额不在本系统首版范围；配额数量建议整数或 DECIMAL，单位要与资源定义一致。
+字段类型均为 **MySQL 类型建议**，不是 DDL。主键使用 UUID，以 `CHAR(36) CHARACTER SET ascii COLLATE ascii_bin` 统一存储；全库主键和引用列使用相同类型。时间建议统一 UTC `DATETIME(3)`，展示层转换时区。金额不在本系统首版范围；配额数量建议整数或 DECIMAL，单位要与资源定义一致。
 
 表格中“默认”写 `无` 表示由业务创建时显式赋值，不主张数据库默认；`NULL` 表示字段可空；约束均为候选逻辑约束。
 
@@ -80,7 +80,7 @@ ER 图表达逻辑关系，不代表已批准外键实现。KnowledgeBase 的 `a
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK | 全局用户 ID |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK | 全局用户 ID |
 | username | VARCHAR(100) | 是 | NULL | UNIQUE（非空时） | 用户名登录名 |
 | email | VARCHAR(254) | 是 | NULL | UNIQUE（非空时） | 邮箱登录名 |
 | password_hash | VARCHAR(255) | 否 | 无 | — | 密码哈希；哈希算法/参数 PENDING |
@@ -96,7 +96,7 @@ ER 图表达逻辑关系，不代表已批准外键实现。KnowledgeBase 的 `a
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK | 租户 ID |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK | 租户 ID |
 | name | VARCHAR(160) | 否 | 无 | 租户内/全局唯一范围 PENDING | 租户名称 |
 | status | VARCHAR(24) | 否 | `ACTIVE`（候选） | 状态集合 PENDING | 租户可用状态 |
 | created_at | DATETIME(3) | 否 | 当前时间（候选） | — | 创建时间 |
@@ -109,9 +109,9 @@ ER 图表达逻辑关系，不代表已批准外键实现。KnowledgeBase 的 `a
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK | 成员关系 ID |
-| tenant_id | BINARY(16) | 否 | 无 | FK → Tenant.id；INDEX | 所属租户 |
-| user_id | BINARY(16) | 否 | 无 | FK → User.id；INDEX | 用户 |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK | 成员关系 ID |
+| tenant_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → Tenant.id；INDEX | 所属租户 |
+| user_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → User.id；INDEX | 用户 |
 | role | VARCHAR(16) | 否 | 无 | 候选 CHECK `OWNER/ADMIN/MEMBER` | 租户角色 |
 | status | VARCHAR(24) | 否 | 无 | 状态集合 PENDING | 成员状态 |
 | joined_at | DATETIME(3) | 是 | NULL | — | 生效/加入时间 |
@@ -126,13 +126,13 @@ KnowledgeBase 属于一个租户。ADR-007 要按 KB 整体切换 Profile；本�
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK；候选 UNIQUE `(tenant_id,id)` 供组合外键引用 | 知识库 ID |
-| tenant_id | BINARY(16) | 否 | 无 | FK → Tenant.id；INDEX `(tenant_id,status)` | 所属租户 |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK；候选 UNIQUE `(tenant_id,id)` 供组合外键引用 | 知识库 ID |
+| tenant_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → Tenant.id；INDEX `(tenant_id,status)` | 所属租户 |
 | name | VARCHAR(160) | 否 | 无 | UNIQUE 候选 `(tenant_id,name)` | 名称 |
 | description | VARCHAR(1000) | 是 | NULL | — | 描述 |
-| active_embedding_profile_id | BINARY(16) | 是 | NULL | FK 候选 → EmbeddingProfile.id；每 KB 至多一个当前生效值 | 当前生效向量空间 |
+| active_embedding_profile_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | FK 候选 → EmbeddingProfile.id；每 KB 至多一个当前生效值 | 当前生效向量空间 |
 | status | VARCHAR(24) | 否 | 无 | 状态集合 PENDING | KB 生命周期/可用状态 |
-| created_by | BINARY(16) | 否 | 无 | FK → User.id | 创建者 |
+| created_by | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → User.id | 创建者 |
 | created_at | DATETIME(3) | 否 | 当前时间（候选） | — | 创建时间 |
 | updated_at | DATETIME(3) | 否 | 当前时间（候选） | — | 更新时间 |
 | deleted_at | DATETIME(3) | 是 | NULL | — | 逻辑删除时间 |
@@ -143,12 +143,12 @@ KnowledgeBase 属于一个租户。ADR-007 要按 KB 整体切换 Profile；本�
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK | KB 成员关系 ID |
-| knowledge_base_id | BINARY(16) | 否 | 无 | FK → KnowledgeBase.id；INDEX | 知识库 |
-| user_id | BINARY(16) | 否 | 无 | FK → User.id；INDEX | 被授权用户 |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK | KB 成员关系 ID |
+| knowledge_base_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → KnowledgeBase.id；INDEX | 知识库 |
+| user_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → User.id；INDEX | 被授权用户 |
 | role | VARCHAR(32) | 否 | 无 | 角色矩阵 PENDING | KB 内角色 |
 | status | VARCHAR(24) | 否 | 无 | 状态集合 PENDING | 授权状态 |
-| created_by | BINARY(16) | 否 | 无 | FK → User.id | 授权操作者 |
+| created_by | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → User.id | 授权操作者 |
 | created_at | DATETIME(3) | 否 | 当前时间（候选） | — | 授权时间 |
 | updated_at | DATETIME(3) | 否 | 当前时间（候选） | — | 更新时间 |
 
@@ -160,15 +160,15 @@ FileObject 与 Document/DocumentVersion 业务身份分离。FileObject 记录�
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK；候选 UNIQUE `(tenant_id,id)` 供组合外键引用 | 物理对象逻辑 ID |
-| tenant_id | BINARY(16) | 否 | 无 | FK → Tenant.id；INDEX | 去重/权限作用域 |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK；候选 UNIQUE `(tenant_id,id)` 供组合外键引用 | 物理对象逻辑 ID |
+| tenant_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → Tenant.id；INDEX | 去重/权限作用域 |
 | storage_key | VARCHAR(512) | 否 | 无 | UNIQUE 候选（仅 key 唯一） | 存储抽象内受控 key，不是公开物理路径 |
 | sha256 | BINARY(32) 或 CHAR(64) | 否 | 无 | 逻辑唯一键候选 `(tenant_id,sha256)`；索引实现及软删除行语义待字段评审 | 文件内容摘要 |
 | byte_size | BIGINT UNSIGNED | 否 | 无 | CHECK >= 0 候选 | 文件大小 |
 | media_type | VARCHAR(127) | 否 | 无 | — | 检测后的 MIME 类型 |
 | original_name | VARCHAR(255) | 否 | 无 | — | 原始文件名（展示/审计用途） |
 | storage_status | VARCHAR(24) | 否 | 无 | 状态集合 PENDING | 可用/待删除/删除失败等物理状态候选 |
-| created_by | BINARY(16) | 否 | 无 | FK → User.id | 上传者 |
+| created_by | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → User.id | 上传者 |
 | created_at | DATETIME(3) | 否 | 当前时间（候选） | — | 创建时间 |
 | delete_requested_at | DATETIME(3) | 是 | NULL | INDEX 候选 | 物理清理请求时间 |
 | deleted_at | DATETIME(3) | 是 | NULL | — | 物理删除完成时间 |
@@ -181,13 +181,13 @@ Document 是知识库中的业务文档，不是文件字节本身，也不是�
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK；候选 UNIQUE `(tenant_id,id)`、`(knowledge_base_id,id)` | 文档 ID |
-| tenant_id | BINARY(16) | 否 | 无 | 通过组合 FK 与 KB 对齐；复合授权索引候选 | 租户作用域快照/检索辅助 |
-| knowledge_base_id | BINARY(16) | 否 | 无 | 组合 FK `(tenant_id,knowledge_base_id)` → KnowledgeBase `(tenant_id,id)`；INDEX `(knowledge_base_id,status)` | 所属知识库 |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK；候选 UNIQUE `(tenant_id,id)`、`(knowledge_base_id,id)` | 文档 ID |
+| tenant_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | 通过组合 FK 与 KB 对齐；复合授权索引候选 | 租户作用域快照/检索辅助 |
+| knowledge_base_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | 组合 FK `(tenant_id,knowledge_base_id)` → KnowledgeBase `(tenant_id,id)`；INDEX `(knowledge_base_id,status)` | 所属知识库 |
 | display_name | VARCHAR(255) | 否 | 无 | — | 页面展示名 |
 | status | VARCHAR(24) | 否 | 无 | 资源状态集合 PENDING | 业务资源是否活动/删除中等；不可复用处理阶段 |
-| active_version_id | BINARY(16) | 是 | NULL | 复合 FK 候选 `(id,active_version_id)` → DocumentVersion | 当前可检索版本；需避免循环创建/提交顺序问题 |
-| created_by | BINARY(16) | 否 | 无 | FK → User.id | 上传者 |
+| active_version_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | 复合 FK 候选 `(id,active_version_id)` → DocumentVersion | 当前可检索版本；需避免循环创建/提交顺序问题 |
+| created_by | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → User.id | 上传者 |
 | created_at | DATETIME(3) | 否 | 当前时间（候选） | — | 创建时间 |
 | updated_at | DATETIME(3) | 否 | 当前时间（候选） | — | 更新时间 |
 | deleted_at | DATETIME(3) | 是 | NULL | INDEX `(status,deleted_at)` 候选 | 逻辑删除时间/立即屏蔽依据 |
@@ -200,11 +200,11 @@ Document 是知识库中的业务文档，不是文件字节本身，也不是�
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK；候选 UNIQUE `(tenant_id,id)` 供任务作用域组合 FK 引用 | 版本 ID |
-| document_id | BINARY(16) | 否 | 无 | FK → Document.id；候选 UNIQUE `(document_id,id)`；INDEX | 所属文档 |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK；候选 UNIQUE `(tenant_id,id)` 供任务作用域组合 FK 引用 | 版本 ID |
+| document_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → Document.id；候选 UNIQUE `(document_id,id)`；INDEX | 所属文档 |
 | version_no | INT UNSIGNED | 否 | 无 | UNIQUE `(document_id,version_no)` 候选 | 文档内递增版本号 |
-| tenant_id | BINARY(16) | 否 | 无 | 组合 FK 候选 `(tenant_id,document_id)` → Document `(tenant_id,id)`；创建时写入且不可独立修改 | 与文档一致的冗余租户作用域 |
-| source_file_id | BINARY(16) | 否 | 无 | 组合 FK 候选 `(tenant_id,source_file_id)` → FileObject `(tenant_id,id)` | 此版本处理的源文件对象；同租户多版本可引用同一 FileObject |
+| tenant_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | 组合 FK 候选 `(tenant_id,document_id)` → Document `(tenant_id,id)`；创建时写入且不可独立修改 | 与文档一致的冗余租户作用域 |
+| source_file_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | 组合 FK 候选 `(tenant_id,source_file_id)` → FileObject `(tenant_id,id)` | 此版本处理的源文件对象；同租户多版本可引用同一 FileObject |
 | source_sha256 | BINARY(32) 或 CHAR(64) | 否 | 无 | INDEX 候选 | 版本源内容校验 |
 | media_type | VARCHAR(127) | 否 | 无 | — | 实际识别格式 |
 | byte_size | BIGINT UNSIGNED | 否 | 无 | — | 文件大小快照 |
@@ -212,7 +212,7 @@ Document 是知识库中的业务文档，不是文件字节本身，也不是�
 | processing_config | JSON | 是 | NULL | — | 解析/切片配置快照；敏感信息不得存入 |
 | error_code | VARCHAR(64) | 是 | NULL | — | 最终失败代码 |
 | error_message | VARCHAR(1000) | 是 | NULL | — | 可安全展示的错误摘要 |
-| created_by | BINARY(16) | 否 | 无 | FK → User.id | 发起者 |
+| created_by | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → User.id | 发起者 |
 | created_at | DATETIME(3) | 否 | 当前时间（候选） | — | 版本创建时间 |
 | activated_at | DATETIME(3) | 是 | NULL | INDEX 候选 | 成为活动版本时间 |
 | retired_at | DATETIME(3) | 是 | NULL | — | 退出活动状态时间 |
@@ -223,12 +223,12 @@ Document 是知识库中的业务文档，不是文件字节本身，也不是�
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK | 任务 ID |
-| tenant_id | BINARY(16) | 否 | 无 | FK → Tenant.id；claim/filter index 候选 | 租户调度作用域 |
-| document_version_id | BINARY(16) | 是 | NULL | 候选组合 FK `(tenant_id,document_version_id)` → DocumentVersion `(tenant_id,id)`；INDEX | 文档处理任务的版本；清理任务可为空/另建资源关联，待定 |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK | 任务 ID |
+| tenant_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → Tenant.id；claim/filter index 候选 | 租户调度作用域 |
+| document_version_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | 候选组合 FK `(tenant_id,document_version_id)` → DocumentVersion `(tenant_id,id)`；INDEX | 文档处理任务的版本；清理任务可为空/另建资源关联，待定 |
 | task_type | VARCHAR(32) | 否 | 无 | 候选：PROCESS/DELETE/REINDEX；最终值 PENDING | 工作类别 |
 | resource_type | VARCHAR(32) | 是 | NULL | 与 resource_id 组合 INDEX 候选；多态关联无数据库 FK | 清理/重建任务的目标类型 |
-| resource_id | BINARY(16) | 是 | NULL | 多态业务 ID；需由 task_type/resource_type 校验 | 清理/重建目标资源 ID |
+| resource_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | 多态业务 ID；需由 task_type/resource_type 校验 | 清理/重建目标资源 ID |
 | status | VARCHAR(24) | 否 | 无 | 状态集合 PENDING | 排队/领取/运行/终态控制状态候选 |
 | stage | VARCHAR(24) | 是 | NULL | ADR 阶段对应值，最终枚举 PENDING | PARSING/CHUNKING/EMBEDDING/INDEXING 等步骤 |
 | idempotency_key | VARCHAR(160) | 否 | 无 | UNIQUE 候选 | 幂等去重键 |
@@ -254,7 +254,7 @@ Profile 描述向量空间与 Collection 配置。不同 Profile 不可因维度
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK | Profile ID |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK | Profile ID |
 | name | VARCHAR(120) | 否 | 无 | UNIQUE 候选 | 管理名称 |
 | provider | VARCHAR(48) | 否 | 无 | — | embedding provider 标识 |
 | model_name | VARCHAR(160) | 否 | 无 | INDEX 候选 | 模型名 |
@@ -274,8 +274,8 @@ Chunk 归属一个 DocumentVersion，保存完整文本。`id` 建议 UUID，依
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK；作为同 Profile Collection Point ID | Chunk 稳定 ID |
-| document_version_id | BINARY(16) | 否 | 无 | FK → DocumentVersion.id；候选 UNIQUE `(document_version_id,id)`；INDEX | 来源版本 |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK；作为同 Profile Collection Point ID | Chunk 稳定 ID |
+| document_version_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → DocumentVersion.id；候选 UNIQUE `(document_version_id,id)`；INDEX | 来源版本 |
 | chunk_index | INT UNSIGNED | 否 | 无 | UNIQUE `(document_version_id,chunk_index)` 候选 | 版本内切片序号 |
 | content | LONGTEXT | 否 | 无 | — | 完整切片文本 |
 | token_count | INT UNSIGNED | 是 | NULL | — | 使用指定 tokenizer 得到的 token 数 |
@@ -290,10 +290,10 @@ Chunk 归属一个 DocumentVersion，保存完整文本。`id` 建议 UUID，依
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK（候选） | 映射记录 ID |
-| chunk_id | BINARY(16) | 否 | 无 | FK → Chunk.id；INDEX | 被索引 Chunk |
-| embedding_profile_id | BINARY(16) | 否 | 无 | FK → EmbeddingProfile.id；INDEX | 向量空间配置 |
-| point_id | BINARY(16) | 否 | 无 | 当前候选为 UNIQUE `(embedding_profile_id,point_id)`；最终唯一约束待字段评审 | Qdrant point ID；ADR-006 约束同 profile 下等于 Chunk UUID |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK（候选） | 映射记录 ID |
+| chunk_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → Chunk.id；INDEX | 被索引 Chunk |
+| embedding_profile_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → EmbeddingProfile.id；INDEX | 向量空间配置 |
+| point_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | 当前候选为 UNIQUE `(embedding_profile_id,point_id)`；最终唯一约束待字段评审 | Qdrant point ID；ADR-006 约束同 profile 下等于 Chunk UUID |
 | index_status | VARCHAR(24) | 否 | 无 | 状态枚举 PENDING | 该 Chunk 在指定 Profile 下的索引状态 |
 | indexed_at | DATETIME(3) | 是 | NULL | — | 索引成功时间 |
 | last_error_code | VARCHAR(64) | 是 | NULL | — | 最近失败代码 |
@@ -305,10 +305,10 @@ Chunk 归属一个 DocumentVersion，保存完整文本。`id` 建议 UUID，依
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK | 会话 ID |
-| tenant_id | BINARY(16) | 否 | 无 | 组合 FK `(tenant_id,user_id)` → TenantMember；INDEX `(tenant_id,user_id,updated_at)` | 可信租户归属 |
-| user_id | BINARY(16) | 否 | 无 | 通过组合 FK 确保用户是租户成员；INDEX | 会话所有者 |
-| knowledge_base_id | BINARY(16) | 否 | 无 | 组合 FK `(tenant_id,knowledge_base_id)` → KnowledgeBase `(tenant_id,id)`；INDEX | 会话 KB |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK | 会话 ID |
+| tenant_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | 组合 FK `(tenant_id,user_id)` → TenantMember；INDEX `(tenant_id,user_id,updated_at)` | 可信租户归属 |
+| user_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | 通过组合 FK 确保用户是租户成员；INDEX | 会话所有者 |
+| knowledge_base_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | 组合 FK `(tenant_id,knowledge_base_id)` → KnowledgeBase `(tenant_id,id)`；INDEX | 会话 KB |
 | title | VARCHAR(255) | 是 | NULL | — | 会话标题 |
 | status | VARCHAR(24) | 否 | 无 | 删除状态枚举 PENDING | 会话活动/删除状态 |
 | created_at | DATETIME(3) | 否 | 当前时间（候选） | — | 创建时间 |
@@ -321,8 +321,8 @@ Chunk 归属一个 DocumentVersion，保存完整文本。`id` 建议 UUID，依
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK | 消息 ID |
-| session_id | BINARY(16) | 否 | 无 | FK → ChatSession.id；INDEX `(session_id,sequence_no)` | 会话 |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK | 消息 ID |
+| session_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → ChatSession.id；INDEX `(session_id,sequence_no)` | 会话 |
 | sequence_no | BIGINT UNSIGNED | 否 | 无 | UNIQUE `(session_id,sequence_no)` 候选 | 会话内顺序 |
 | role | VARCHAR(16) | 否 | 无 | 候选 CHECK `USER/ASSISTANT/SYSTEM/TOOL` | 消息角色（ADR-008 Accepted） |
 | content | LONGTEXT | 否 | 无 | — | 完整消息正文 |
@@ -339,11 +339,11 @@ Citation 指向产生回答时的特定 DocumentVersion/Chunk，并保留必要�
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK | 引用 ID |
-| message_id | BINARY(16) | 否 | 无 | FK → ChatMessage.id；INDEX | 产生引用的 AI 消息 |
-| document_id | BINARY(16) | 否 | 无 | 与版本组合 FK `(document_id,document_version_id)` → DocumentVersion `(document_id,id)`；INDEX | 来源文档 |
-| document_version_id | BINARY(16) | 否 | 无 | 与文档及 Chunk 组合 FK 校验；INDEX | 检索时来源版本 |
-| chunk_id | BINARY(16) | 否 | 无 | 组合 FK `(document_version_id,chunk_id)` → Chunk `(document_version_id,id)`；INDEX | 来源切片 |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK | 引用 ID |
+| message_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → ChatMessage.id；INDEX | 产生引用的 AI 消息 |
+| document_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | 与版本组合 FK `(document_id,document_version_id)` → DocumentVersion `(document_id,id)`；INDEX | 来源文档 |
+| document_version_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | 与文档及 Chunk 组合 FK 校验；INDEX | 检索时来源版本 |
+| chunk_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | 组合 FK `(document_version_id,chunk_id)` → Chunk `(document_version_id,id)`；INDEX | 来源切片 |
 | score | DOUBLE | 否 | 无 | — | 检索相似度分数 |
 | rank | INT UNSIGNED | 否 | 无 | — | 返回排序名次，从 1 起候选 |
 | title_snapshot | VARCHAR(255) | 是 | NULL | 快照具体字段与长度待字段评审 | 历史展示文档标题候选 |
@@ -356,13 +356,13 @@ Citation 指向产生回答时的特定 DocumentVersion/Chunk，并保留必要�
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK | 审计记录 ID |
-| tenant_id | BINARY(16) | 是 | NULL | FK → Tenant.id；INDEX `(tenant_id,created_at)` | 租户范围；系统级行为可为空 |
-| actor_user_id | BINARY(16) | 是 | NULL | FK → User.id；INDEX | 操作者，系统任务可为空 |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK | 审计记录 ID |
+| tenant_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | FK → Tenant.id；INDEX `(tenant_id,created_at)` | 租户范围；系统级行为可为空 |
+| actor_user_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | FK → User.id；INDEX | 操作者，系统任务可为空 |
 | trace_id | VARCHAR(64) | 是 | NULL | INDEX 候选 | 请求/任务追踪标识 |
 | action | VARCHAR(100) | 否 | 无 | INDEX `(action,created_at)` 候选 | 动作名称 |
 | resource_type | VARCHAR(64) | 否 | 无 | INDEX `(resource_type,resource_id)` 候选 | 资源类型 |
-| resource_id | BINARY(16) | 是 | NULL | — | 资源 ID |
+| resource_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | — | 资源 ID |
 | outcome | VARCHAR(24) | 否 | 无 | 成功/拒绝/失败状态，枚举待定 | 操作结果 |
 | detail | JSON | 是 | NULL | — | 脱敏最小必要事件信息 |
 | created_at | DATETIME(3) | 否 | 当前时间（候选） | INDEX | 发生时间 |
@@ -375,14 +375,14 @@ ADR-012 要求首版支持配置化租户配额，但配额项、默认值和超
 
 | 字段 | 类型建议 | NULL | 默认 | 键/约束建议 | 含义 |
 |---|---|---:|---|---|---|
-| id | BINARY(16) | 否 | 无 | PK | 配额记录 ID |
-| tenant_id | BINARY(16) | 否 | 无 | FK → Tenant.id；UNIQUE 候选 `(tenant_id,quota_key)` | 租户 |
+| id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | PK | 配额记录 ID |
+| tenant_id | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 否 | 无 | FK → Tenant.id；UNIQUE 候选 `(tenant_id,quota_key)` | 租户 |
 | quota_key | VARCHAR(64) | 否 | 无 | 同租户唯一 | 配额种类（如存储/文档数候选） |
 | limit_value | DECIMAL(20,4) | 否 | 无 | CHECK >=0 候选 | 限额数值 |
 | unit | VARCHAR(24) | 否 | 无 | 配额定义 PENDING | 字节/个数/并发等单位 |
 | period | VARCHAR(24) | 是 | NULL | 适用配额项才设 | 时间窗口；是否需要待定 |
 | enabled | BOOLEAN | 否 | TRUE（候选） | — | 是否启用该限制 |
-| updated_by | BINARY(16) | 是 | NULL | FK → User.id | 最近修改人 |
+| updated_by | CHAR(36) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | FK → User.id | 最近修改人 |
 | updated_at | DATETIME(3) | 否 | 当前时间（候选） | — | 修改时间 |
 
 ## 5. 主键、外键、唯一和索引总建议
@@ -409,13 +409,12 @@ ADR-012 要求首版支持配置化租户配额，但配额项、默认值和超
 
 业务实体使用统一 UUID；Chunk UUID 同时作为其在每个 Profile 对应 Collection 中的 Qdrant point ID（ADR-006 Accepted）。ChunkVector 已确认独立实体/表；字段及键约束 PENDING。所有 API 需避免把可枚举顺序 ID 暴露为权限凭据。
 
-### UUID 编码约定建议（实现前需统一）
+### UUID 标识约定
 
-- 统一采用 RFC 4122/9562 UUID 的 128-bit 值。MySQL `BINARY(16)` 按 UUID 的 16 个网络序字节存储：先写 UUID most-significant 64 bits，再写 least-significant 64 bits；每个 64-bit 部分均按大端序。
-- Java `UUID` 的两个 long 字段按 `getMostSignificantBits()`、`getLeastSignificantBits()` 顺序分别以大端序编码，合并成 16 字节；读取时按相同顺序解码。文本使用标准 `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` 格式解析/格式化。
+- 统一采用 RFC 4122/9562 UUID 的 128-bit 值。MySQL 按 ADR-014 使用 `CHAR(36) CHARACTER SET ascii COLLATE ascii_bin` 存储规范小写 UUID 文本。
+- Java `UUID` 通过 TypeHandler 以标准 `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` 格式解析和格式化。
 - Qdrant UUID Point ID 使用相同 UUID 值的标准文本表示。Chunk 的 MySQL 主键、Java UUID 和 Qdrant Point ID 必须代表完全相同的 128 bits；不得因 Base64、大小端翻转或截断产生另一 ID。
-- 不使用 MySQL `UUID_TO_BIN(uuid, 1)` 的时间字段重排形式，除非全栈明确统一使用并实现对应逆变换；本建议是无重排字节序。Java `ByteBuffer` 的默认大端序可作为实现习惯，但应显式设定以免依赖隐式默认。
-- 实施时应为全零、分段递增及随机 UUID 建立 round-trip 校验样例：文本 → Java UUID → BINARY(16) → UUID → Qdrant 文本往返一致。此处是规范建议，不修改本轮代码，也不表示已完成实现。
+- UUID 文本在 MySQL、Java 和 Qdrant 之间保持完全一致；不再执行二进制编码或 `UUID_TO_BIN` / `BIN_TO_UUID` 转换。
 
 ### 外键
 

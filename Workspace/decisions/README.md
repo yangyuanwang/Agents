@@ -20,6 +20,7 @@
 | [ADR-012](ADR-012-data-lifecycle-and-quota.md) | 数据生命周期与配额 | Accepted |
 | [ADR-013](ADR-013-capacity-and-performance.md) | 容量与性能目标 | Accepted（目标待压测） |
 | [ADR-014](ADR-014-uuid-char-storage.md) | MySQL UUID 字符存储 | Accepted |
+| [ADR-017](ADR-017-tenant-create-requires-owner.md) | 创建租户必须指定首个 OWNER | Accepted |
 
 ## Proposed 决策（待复核）
 

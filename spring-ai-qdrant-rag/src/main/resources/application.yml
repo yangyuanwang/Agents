@@ -55,6 +55,20 @@ app:
       model-name: ${OLLAMA_EMBEDDING_MODEL:nomic-embed-text}
       dimensions: ${EMBEDDING_DIMENSIONS:768}
       distance-metric: ${EMBEDDING_DISTANCE_METRIC:COSINE}
+  # 认证与授权（AUTH-01，DR-01/03/04）。取值均为 DR 批准的建议值。
+  security:
+    jwt:
+      # HS256 对称密钥，生产必须用环境变量注入且 ≥32 字节；开发默认值仅用于本机联调，不得带到生产。
+      secret: ${JWT_SECRET:dev-only-secret-key-change-me-32bytes-minimum!!}
+      access-token-minutes: ${JWT_ACCESS_TOKEN_MINUTES:15}
+    refresh-token-days: ${REFRESH_TOKEN_DAYS:30}
+    lockout:
+      max-failed-attempts: ${LOGIN_MAX_FAILED_ATTEMPTS:10}
+      window-minutes: ${LOGIN_LOCK_WINDOW_MINUTES:15}
+      lock-minutes: ${LOGIN_LOCK_MINUTES:15}
+    login-rate-limit:
+      # 最简内存滑窗限流（按 IP+identifier），非生产级实现；仅用于 NEW-AUTH-1 的 429 语义。
+      max-requests-per-minute: ${LOGIN_RATE_LIMIT_PER_MINUTE:10}
 
 spring:
   application:
@@ -123,7 +137,8 @@ spring:
     # ② 确实要跨域时，必须加一个 WebMvcConfigurer/CorsFilter 的 Java Bean，
     #    纯 yml 里写 allowed-origins 不会生效。前端工程已按 ① 设计（hash 路由，静态目录直接放）。
   datasource:
-    url: ${MYSQL_URL:jdbc:mysql://localhost:3306/rag?useSSL=false&serverTimezone=Asia/Shanghai}
+    # allowPublicKeyRetrieval：MySQL 8 caching_sha2_password 在关闭 SSL 时首次握手需要 RSA 公钥，本地开发开启
+    url: ${MYSQL_URL:jdbc:mysql://localhost:3306/rag?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai}
     username: ${MYSQL_USER:root}
     password: ${MYSQL_PASSWORD:123456}
     hikari:
@@ -225,36 +240,39 @@ spring:
 # =============================================================================
 # 前端契约备忘（frontend/src/api/registry.ts 是唯一事实来源，改接口两边都要动）
 #
+# 认证与授权（AUTH-01/TEN-01/ACL-01，V1.0 P0 已实现）：
+#   除 /api/auth/login|refresh|logout 与 /actuator/health 外，所有 /api/** 都要求 Bearer JWT；
+#   tenantId/userId 不再接受请求参数或 body 输入，一律从 JWT Principal（sub=uid, tid=活动租户）解析。
+#   新增接口（auth/tenants/admin/kb-members）成功响应统一 envelope {code,message,data,traceId}（ADR-010），
+#   错误为 {timestamp,code,message,traceId}；既有业务接口保持 DTO 直连与 {timestamp,error} 错误体不变。
+#
 # 已实现，前端已真实接入：
-#   POST /api/vector/add      -> 201 {id, status:"stored"}，id/content/tenantId/category 全 @NotBlank；
-#                                id 必须是 UUID（Qdrant point id 限制，前端 DocumentView 已用 newUuid 生成）
+#   /api/auth/*（login/refresh/logout/me/change-password）、/api/tenants（members/owner-transfer/switch）、
+#   /api/admin/users、/api/admin/tenants、/api/knowledge-bases/{id}/members
+#   POST /api/vector/add      -> 201 {id, status:"stored"}；仅租户 OWNER/ADMIN
 #   POST /api/vector/search   -> [{id, content, score, metadata}]，topK 限 1..100，
-#                                VectorService 拼 filterExpression "tenantId == '...'"，
+#                                租户范围由 JWT Principal 决定，VectorService 拼 filterExpression "tenantId == '...'"，
 #                                再由 RetrievalGate 以 MySQL 为准丢弃切片缺失/索引未就绪/版本不可用/已删除的切片点；
-#                                「非活动版本」只在文档已设 active_version_id 时才判定，未激活过的文档仍放行其已索引版本
+#                                DR-12：只检索活动版本，从未激活版本的文档返回零结果（NOT_ACTIVE_VERSION）
 #   GET  /actuator/health     -> 需要 show-details: always 才带 components
 #   GET  /actuator/info       -> 需要 management.info.env.enabled
-#   /api/knowledge-bases（CRUD）、/api/files/upload、/api/files/{id}、
-#   /api/documents（CRUD + 分页）、/api/documents/{id}/versions（list/detail/create）、
+#   /api/knowledge-bases（CRUD + 成员授权）、/api/files/upload、/api/files/{id}、
+#   /api/documents（CRUD + 分页 + 授权）、/api/documents/{id}/versions（list/detail/create）、
 #   /api/documents/{id}/active-version
 #   GET    /api/documents/{id}/chunks?knowledgeBaseId&versionId&page&size
-#          -> 200 {items,total,page,size,documentId,documentVersionId,versionNo,versionStatus,
-#                  embeddingProfileId,errorCode,errorMessage}；page 从 1 起、size 1..100，
+#          -> 200 {items,total,page,size,...}；page 从 1 起、size 1..100，
 #                  items[].indexStatus = INDEXED|PENDING|FAILED|DELETED|DISABLED|NONE
 #   DELETE /api/chunks/{id}?knowledgeBaseId -> 200 {id,indexRemoved,chunkRowDeleted,
 #                  retainedForCitations,cleanupScheduled}（刻意不是 204，前端要区分「物理删除」与「仅停用索引」）
-#   POST   /api/chunks/{id}/reindex?knowledgeBaseId -> 202 {id,status:"queued"}，异步由本文件
-#                  app.processing 段落里的 Worker 执行
+#   POST   /api/chunks/{id}/reindex?knowledgeBaseId -> 202 {id,status:"queued"}
+#   POST /api/chat/stream（SSE）+ GET/POST /api/conversations（归属 Principal 用户）
 #
-# 前端已预留、后端实现后把 registry.ts 对应 status 改成 available 即可：
-#   POST /api/chat/stream（SSE，前端用 fetch+ReadableStream 读，能带 JSON body；
-#                         事件格式 event:/data: + 空行分隔，结束要有 done 标记）
-#   GET/POST/PUT/DELETE /api/conversations、/api/evaluations、
-#   /api/dashboard/stats、/api/tenants、/api/users
+# 仍为 pending（前端 registry.ts 已如实标记）：
+#   DELETE /api/conversations/{id}、/api/evaluations、/api/dashboard/stats
 #
 # 错误体格式已由 common/ApiExceptionHandler 固定，前端按它解析：
-#   400 -> {timestamp, error:"请求参数校验失败"}
-#   500 -> {timestamp, error:"服务处理失败", message}
+#   旧接口：400 -> {timestamp, error:"请求参数校验失败"}；500 -> {timestamp, error:"服务处理失败", message}
+#   新接口（envelope）：401 -> {timestamp,code:"UNAUTHENTICATED",message,traceId}；
+#             业务码见 common/ErrorCode（INVALID_CREDENTIALS/TOKEN_REUSE/SLUG_EXISTS/OWNER_INVARIANT 等）
 #   未实现路径 -> 404，前端识别为「待开发」而不是加载失败
-#   业务资源不存在同样是 404（切片/文档/版本），接入页面已用 silent 模式自行展示消息
 # =============================================================================

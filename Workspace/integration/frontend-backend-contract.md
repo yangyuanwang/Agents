@@ -8,7 +8,7 @@
 
 - `src/api/`：Axios 封装、接口 registry 和按领域拆分的 API 函数。除向量与 Actuator 外，部分模块函数是预留调用，不能据此认定后端已有接口。
 - `src/types/`：`api.ts` 定义接口状态、通用错误和 registry 类型；`vector.ts` 对应当前向量 DTO；`domain.ts` 多数是待开发业务能力的前端契约。
-- `src/stores/`：`app` 保存侧栏展开状态；`tenant` 保存 tenantId/category 输入状态；`chat` 保存本地会话；`system` 共用健康状态、info、延迟和检查时间。
+- `src/stores/`：`app` 保存侧栏展开状态；`tenant` 保存 tenantId/createdBy/category 开发期上下文；`chat` 保存本地侧栏会话，并在生成模式记录服务端会话 ID（`serverId`）；`system` 共用健康状态、info、延迟和检查时间。
 - `src/router/`：声明页面路径及 `meta.status`，供侧边栏显示接入状态；未发现路由守卫或认证授权控制。
 - `src/views/`：Dashboard、Chat、Knowledge、Document、Chunk、Evaluation、User、Tenant 和 NotFound 页面。
 - `src/components/`：PageHeader、PendingNotice、EndpointTable、StatusLight、StatCard、SearchResultList、MarkdownView 等共用显示组件。
@@ -21,7 +21,7 @@
 | 页面 | 路径 | 实际接入或预留接口 | 页面现状 |
 | --- | --- | --- | --- |
 | Dashboard | `/dashboard` | Health、Info；预留 dashboard.stats；执行真实 vector.search 自检 | 健康信息真实；统计待开发 |
-| AI 对话 | `/chat` | vector.search 引用检索；预留 chat.stream、conversation CRUD | 生成接口待开发；会话保存在浏览器 localStorage |
+| AI 对话 | `/chat` | vector.search 引用检索；chat.stream、conversation.create/list/detail | 生成回答已接入真实 RAG + SSE 并写入 MySQL；侧栏列表仍保存在浏览器 localStorage，服务端会话通过 `serverId` 关联；服务端会话删除未实现 |
 | 知识库 | `/knowledge` | knowledge-bases CRUD；列表使用 `tenantId` 查询分页 DTO | 列表真实请求；创建 API 请求字段尚未与后端对齐 |
 | 文档 | `/document` | knowledge-bases 列表、files 上传、documents CRUD、versions | 使用真实知识库选择、文档列表/分页/详情/修改/删除和版本接口；创建版本即登记处理任务，Worker 处理成功后才允许激活；保留 vector.add |
 | 切片 | `/document/chunks` | knowledge-bases/documents 下拉选择、chunk.list/delete/reindex、vector.search | 上半区是按文档的真实切片目录（分页、索引状态、删除、重索引），下半区保留检索核对；不再依赖相似度结果反推切片 |
@@ -31,23 +31,31 @@
 
 ## 3. 已实现接口清单
 
-`registry.ts` 当前登记的可用接口共 21 项：
+`registry.ts` 当前登记的可用接口共 33 项，其余 4 项为 pending。**V1.0 P0（2026-11-29）起全部业务接口要求 Bearer JWT 认证**：身份（userId/tenantId）从 JWT Principal（sub=uid, tid=活动租户）解析，请求参数/body 中的 tenantId/userId 已删除；除 `/api/auth/*` 与 `/actuator/health` 外全部需登录。
 
 | Key | 方法与路径 | 前端调用 | 当前后端证据/行为 |
 | --- | --- | --- | --- |
-| `vector.add` | `POST /api/vector/add` | `api/vector.ts` | `VectorController` 接收 `VectorAddRequest`，成功返回 201 和 `{id,status:"stored"}`；Service 写入 Qdrant |
-| `vector.search` | `POST /api/vector/search` | `api/vector.ts` | 接收 `VectorSearchRequest`，返回 `VectorSearchResult[]`；Service 以 tenantId 构造 Qdrant metadata filter |
+| `auth.login/refresh/logout/me/change-password` | `/api/auth/*` | `api/auth.ts`、`stores/auth.ts`、登录页 | NEW-AUTH-1..5；Argon2id、失败锁定 423、限流 429、refresh 轮换/重用 409、改密撤销全部设备。响应为 envelope `{code,message,data,traceId}` |
+| `admin.users` | `/api/admin/users` | `api/auth.ts`、用户管理页 | SYSTEM_ADMIN 专用；创建/重置下发一次性初始密码（forcePasswordChange=1）；禁用/删除撤销全部 refresh |
+| `admin.tenants` | `/api/admin/tenants` | `api/auth.ts`、租户管理页 | SYSTEM_ADMIN 专用；slug 唯一 409；必填 ownerUserId 指定首个 OWNER（ADR-017），前端以用户下拉选择 |
+| `tenant.list/switch` | `/api/tenants`、`/api/tenants/{id}/switch` | `api/auth.ts`、DefaultLayout 租户切换 | 返回当前用户成员租户；switch 校验 ACTIVE 成员关系后换发含新 tid 的 access token |
+| `tenant.members`、`tenant.owner-transfer` | `/api/tenants/{id}/members`、`/owner-transfer` | `api/auth.ts`、租户管理页 | OWNER/ADMIN 管理面：邀请（一次性令牌 7 日）/角色/移除；最后 OWNER 保护；OWNER 转让单事务 |
+| `kb.members` | `/api/knowledge-bases/{id}/members` | `api/auth.ts`、知识库管理页 | NEW-KB-1：KB_ADMIN/EDITOR/VIEWER；管理权 OWNER/ADMIN 或 KB_ADMIN；授权即时生效 |
+| `vector.add` | `POST /api/vector/add` | `api/vector.ts` | 仅租户 OWNER/ADMIN；`tenantId` 由服务端按 Principal 注入，201 `{id,status:"stored"}` |
+| `vector.search` | `POST /api/vector/search` | `api/vector.ts` | 租户范围由 Principal 决定；Qdrant filter + RetrievalGate（DR-12：仅活动版本可检索） |
 | `system.health` | `GET /actuator/health` | `api/system.ts`、`system` Store | `application.yml` 暴露 health；配置 show-details=always。前端按 `status` 判在线状态 |
 | `system.info` | `GET /actuator/info` | `api/system.ts`、`system` Store | `application.yml` 暴露 info 并开启 env 信息；Info 请求失败不影响健康判定 |
-| `knowledge.list/create/update/delete` | `/api/knowledge-bases` | `api/knowledge.ts`、Knowledge 页面、Document 页面 | 见第 10 节。列表与创建都使用共享 Pinia Store 中的开发期 tenant/creator UUID |
-| `file.upload`（registry key 仍为 `document.upload`） | `POST /api/files/upload` | `api/document.ts`、Document 页面 | multipart `knowledgeBaseId`、`file`；成功 201 返回 FileObject DTO。返回标识字段为 `id`，前端将它传为版本请求的 `fileObjectId` |
-| `document.list/create/detail/update/delete` | `/api/documents` | `api/document.ts`、Document 页面 | 列表分页信封 `{items,total,page,size}`；详情/修改/删除带 `knowledgeBaseId` 查询参数 |
-| `document.version.create/list/detail/activate` | `/api/documents/{id}/versions`、`/active-version` | `api/document.ts`、Document 页面 | 版本 DTO 字段见第 10 节；创建状态 `UPLOADED`，创建同时登记处理任务；只有 `COMPLETED` 可切换活动版本 |
-| `chunk.list` | `GET /api/documents/{id}/chunks` | `api/document.ts`、Chunk 页面 | `ChunkController`/`ChunkService`：按文档分页读取 MySQL `chunk`，附带当前 embedding profile 下的 `indexStatus`；见第 10 节 |
-| `chunk.delete` | `DELETE /api/chunks/{id}` | `api/document.ts`、Chunk 页面 | 先置索引失效，再删 Qdrant 点，最后清理文本行；被 citation 引用的切片保留正文，返回 200 + 结果体而非 204 |
-| `chunk.reindex` | `POST /api/chunks/{id}/reindex` | `api/document.ts`、Chunk 页面 | 只登记 `INDEX_CHUNK` 任务，返回 202 `{id,status:"queued"}`，实际 embedding 由 Worker 异步执行 |
+| `chat.stream` | `POST /api/chat/stream` | `api/chat.ts`、Chat 页面 | Bearer JWT；请求 `{conversationId,message,topK}`；真实 RAG 检索 + ChatModel 流式生成；事件名固定五类；完整落库后发 `done`。详见第 7、10 节 |
+| `conversation.create/list/detail` | `/api/conversations` | `api/chat.ts`、Chat 页面 | Bearer JWT；会话归属 Principal 用户 + 活动租户；KB 授权 VIEWER+（ACL-01） |
+| `knowledge.list/create/update/delete` | `/api/knowledge-bases` | `api/knowledge.ts`、Knowledge 页面、Document 页面 | Bearer JWT；OWNER/ADMIN 全租户 KB、MEMBER 仅显式授权 KB；创建者自动 KB_ADMIN（DR-07） |
+| `file.upload`（registry key 仍为 `document.upload`） | `POST /api/files/upload` | `api/document.ts`、Document 页面 | multipart `knowledgeBaseId`、`file`；需 KB EDITOR+；成功 201 返回 FileObject DTO |
+| `document.list/create/detail/update/delete` | `/api/documents` | `api/document.ts`、Document 页面 | Bearer JWT；读 KB VIEWER+、写 KB EDITOR+（AccessControlService 每请求实时校验） |
+| `document.version.create/list/detail/activate` | `/api/documents/{id}/versions`、`/active-version` | `api/document.ts`、Document 页面 | Bearer JWT；按文档所属 KB 校验权限；只有 `COMPLETED` 可切换活动版本 |
+| `chunk.list` | `GET /api/documents/{id}/chunks` | `api/document.ts`、Chunk 页面 | Bearer JWT；KB VIEWER+；按文档分页读取 MySQL `chunk`，附带 `indexStatus` |
+| `chunk.delete` | `DELETE /api/chunks/{id}` | `api/document.ts`、Chunk 页面 | Bearer JWT；KB EDITOR+；被 citation 引用的切片保留正文，返回 200 + 结果体而非 204 |
+| `chunk.reindex` | `POST /api/chunks/{id}/reindex` | `api/document.ts`、Chunk 页面 | Bearer JWT；KB EDITOR+；返回 202 `{id,status:"queued"}` |
 
-需注意：registry 中 `vector.add` 的注释称四字段均 `@NotBlank`，实际 DTO 确认如此。后端验证失败与统一异常处理的具体状态码/错误体应以 `ApiExceptionHandler` 实际实现为准，不应把“未实现接口”处理成参数错误。
+需注意：后端验证失败与统一异常处理的具体状态码/错误体应以 `ApiExceptionHandler` 实际实现为准，不应把“未实现接口”处理成参数错误。
 
 ## 4. 待开发接口清单
 
@@ -55,23 +63,22 @@
 
 | Key | 前端预留方法与路径 | 页面 |
 | --- | --- | --- |
-| `chat.stream` | POST `/api/chat/stream`（SSE） | AI 对话 |
-| `conversation.list` | GET `/api/conversations` | AI 对话 |
+| `conversation.delete` | DELETE `/api/conversations/{id}` | AI 对话；页面当前只删本地记录，服务端会话保留 |
 | `evaluation.run/list` | POST/GET `/api/evaluations` | 评估 |
 | `dashboard.stats` | GET `/api/dashboard/stats` | Dashboard |
-| `tenant.list/create/delete` | GET/POST `/api/tenants`、DELETE `/api/tenants/{id}` | 租户 |
-| `user.list/create/delete` | GET/POST `/api/users`、DELETE `/api/users/{id}` | 用户 |
 
-文档、知识库与切片接口已从待开发清单移至已实现清单；其余表项仍为前端预留接口。
+认证、租户/成员/KB 成员、用户管理接口已于 V1.0 P0 落地并移入已实现清单。
 
 ## 5. 请求与响应数据规范
 
 - 普通 API 通过 `request<T>` 调用 Axios，base URL 默认 `/api`，API 函数路径通常不含 `/api` 前缀；Actuator 使用独立 `/actuator` base URL。
 - 请求与响应字段采用 camelCase。普通请求 JSON 序列化；文件上传创建 FormData 并设置 120 秒超时，由浏览器/Axios 处理 multipart boundary。
-- `request<T>` 直接返回 `response.data`，当前没有统一 `{data: ...}` 信封解包。后端返回 DTO/数组时前端按其结构消费。
-- Axios 响应拦截器把错误收敛为 `ApiError`。HTTP 404、405、415、501 被当作接口待开发；网络错误、超时和其他状态仍作为故障。注意：业务资源不存在也使用 404，当前前端对所有 404 都视为待开发。`silent` 可关闭全局消息，由页面自行处理。
+- **认证（AUTH-01）**：`http.ts` 请求拦截器为所有请求注入内存中的 `Authorization: Bearer <accessToken>`（令牌不落 localStorage）；401 时用 HttpOnly Cookie 中的 refresh token 静默刷新一次并重放，失败跳登录页。新增接口走 `requestEnvelope<T>` 解包 `{code,message,data,traceId}`；旧接口仍用 `request<T>` 直连 DTO。
+- **envelope 口径（ADR-010，trace 第 6 节冲突已关闭）**：新增接口（auth/tenants/admin/kb-members）成功 `{code:"OK",message:"ok",data,traceId}`，错误 `{timestamp,code:<业务码>,message,traceId}`；既有接口保持 DTO 直连与 `{timestamp,error}` 错误体不变。
+- Axios 响应拦截器把错误收敛为 `ApiError`（含业务码 `code` 字段）。HTTP 404、405、415、501 被当作接口待开发；网络错误、超时和其他状态仍作为故障。注意：业务资源不存在也使用 404，普通 Axios 调用仍把所有 404 视为待开发，页面需要自行按 `status` 区分。`silent` 可关闭全局消息，由页面自行处理。
+- Chat 的 SSE 客户端单独处理：`/api/chat/stream` 已实现，404 表示会话不存在/越权等真实业务错误，只有 405/415/501 视为协议层未实现；SSE 请求经 `api/chat.ts` 显式携带 Bearer 头。
 - 前端类型泛型在运行时不校验 JSON。后端新增/变更字段、分页封装或统一信封时，须同时调整 API 调用和 DTO 类型。
-- 前端预期错误字段为 `{timestamp?, error?, message?}`。读取 `ApiExceptionHandler` 源码确认的字段和状态码优先于注释中的示例。
+- 前端预期错误字段为 `{timestamp?, error?, message?}`（旧接口）或 `{timestamp, code, message, traceId}`（envelope 接口）。读取 `ApiExceptionHandler` 源码确认的字段和状态码优先于注释中的示例。
 - 参数 DTO 校验、类型不匹配、约束违反和无法解析 JSON 返回 400 `{timestamp,error:"请求参数校验失败"}`；`ResponseStatusException` 按业务状态返回 `{timestamp,error:<reason>}`；未知路由 404 返回 `{timestamp,error:"接口尚未实现"}`；未捕获异常返回 500 `{timestamp,error:"服务处理失败",message}`。
 
 ## 6. DTO 契约
@@ -80,22 +87,48 @@
 
 | DTO | 字段 | 约束/响应约定 |
 | --- | --- | --- |
-| VectorAddRequest | `id`, `content`, `tenantId`, `category` | 四项 `@NotBlank`；JSON camelCase |
+| VectorAddRequest | `id`, `content`, `category` | 三项 `@NotBlank`；tenantId 由服务端按 JWT Principal 注入；仅租户 OWNER/ADMIN |
 | VectorAddResponse（Controller 内部响应记录） | `id`, `status` | 写入成功为 `stored`，HTTP 201 |
-| VectorSearchRequest | `query`, `tenantId`, `topK` | query/tenantId 非空白，topK 1–100 |
+| VectorSearchRequest | `query`, `topK` | query 非空白，topK 1–100；租户范围由服务端按 Principal 决定 |
 | VectorSearchResult | `id`, `content`, `score`, `metadata` | score 为数值；metadata 为键值对象；返回数组 |
+| LoginRequest / AuthResponse | `{identifier,password}` / `{accessToken,expiresIn,refreshToken,user}` | NEW-AUTH-1..5 见 `api/auth.ts`；refresh 同时写 HttpOnly Cookie |
+| ChatStreamRequest | `conversationId`, `message`, `topK` | Bearer JWT；身份从 Principal 解析 |
 
 `types/vector.ts` 与上述字段相符。Health 类型只声明可选 `status/groups/components`，允许 Spring Boot 输出实际健康细节。
 
-KnowledgeBase、Document、DocumentVersion、FileObject、Chunk 的实际 HTTP DTO 见第 10 节。`Conversation`、`EvaluationCase/Result`、`Tenant`、`AppUser` 仍是前端本地/预留类型，不代表后端已有同名接口。前端泛型不会运行时校验响应 JSON。
+Conversation/Chat 相关 DTO（`ConversationResponse`、`ConversationDetailResponse`、`ChatMessageResponse`、`CitationResponse`、`ChatStreamRequest` 及五个 SSE 事件）见第 7、10 节。`frontend/src/types/domain.ts` 中 `Conversation` 仍是本地侧栏模型（可带 `serverId`），`ServerConversation/ServerChatMessage/ServerCitation` 才是后端 DTO。`EvaluationCase/Result`、`Tenant`、`AppUser` 仍是前端本地/预留类型，不代表后端已有同名接口。前端泛型不会运行时校验响应 JSON。
 
 ## 7. SSE 交互规范
 
-`utils/sse.ts` 使用 `fetch` + `ReadableStream`，因为生成请求需要 POST JSON，不能使用只能 GET 的 EventSource。请求设置 `Content-Type: application/json`、`Accept: text/event-stream`，支持 AbortSignal 取消。
+`utils/sse.ts` 使用 `fetch` + `ReadableStream`，因为生成请求需要 POST JSON，不能使用只能 GET 的 EventSource。请求设置 `Content-Type: application/json`、`Accept: text/event-stream`，支持 AbortSignal 取消；`onEvent` 抛错或用户中断时释放 reader。解析器按空行拆事件，读取 `event:` 与一个或多个 `data:` 行（多行以换行拼接），默认事件名为 `message`，忽略注释行。成功响应必须是 `text/event-stream`；404 不再视为“接口未实现”，只有 405/415/501 视为协议层未实现。
 
-解析器按空行拆事件，读取 `event:` 与一个或多个 `data:` 行（多行以换行拼接），默认事件名为 `message`，忽略注释行。成功响应应提供流式 body；若 Content-Type 非 `text/event-stream` 会报错。404/405/415/501 识别为待开发。
+请求（`ChatStreamRequest`）：
 
-`api/chat.ts` 预留请求体 `{conversationId, message, tenantId, topK}`。当前前端只把 SSE 事件作为 `{event,data}` 字符串交给页面处理，尚未形成已确认的事件名、JSON data schema、错误事件或完成事件类型。后端实现前应与前端明确 token、引用、错误、结束事件的名称与载荷；流结束应能明确完成，取消应停止生成。不要将 `application.yml` 注释里的建议事件格式误认为已经实现的协议。
+```json
+{
+  "conversationId": "uuid",
+  "message": "泵体振动合格标准是什么？",
+  "tenantId": "uuid",
+  "userId": "uuid",
+  "topK": 5
+}
+```
+
+`message` 非空且最多 8000 字符；`topK` 可省略（实现默认 5），范围 1–100。`tenantId/userId` 是开发期身份上下文，不是认证凭据；服务端会校验当前租户成员状态、会话归属和知识库范围。
+
+事件名固定为下列五类，`data` 都是 camelCase JSON；前端不得把未知事件拼进回答正文：
+
+| 事件 | 载荷 | 语义 |
+| --- | --- | --- |
+| `message_start` | `{messageId,conversationId,role:"ASSISTANT"}` | 助手消息开始；`messageId` 是服务端消息 ID，前端本地占位 ID 与之独立 |
+| `citation` | `{messageId,rank,documentId,documentVersionId,chunkId,score,documentTitleSnapshot,excerptSnapshot,sourceLocator}` | 来自本次真实检索且通过 MySQL 门禁的引用；`rank` 从 1 开始 |
+| `delta` | `{messageId,delta}` | 模型增量文本；前端仅拼接 `delta` |
+| `done` | `{messageId,status:"COMPLETED"}` | 助手消息与 citations 已在同一事务完整落库；必须是正常流的最后一个事件 |
+| `error` | `{messageId,code,message}` | 终止本次生成；不会留下 COMPLETED 的助手消息。已实现 code：`RETRIEVAL_FAILED`、`MODEL_FAILED`、`PERSIST_FAILED` |
+
+实际顺序：`message_start` → 检索 → 逐条 `citation` → 若模型可用则多个 `delta` → `done`；任一阶段失败改为 `error` 终止。检索无命中仍调用模型，`citation` 数量可以为 0。`score` 只存在于 SSE `citation` 事件，`citation` 表没有 score 列，详情接口不返回分数。
+
+流开始前失败（参数校验、会话不存在/越权、知识库不可用、缺少租户成员）返回普通 JSON 400/403/404，不带事件流。流开始后客户端断开时服务端停止生成并清理订阅，不写 COMPLETED 助手消息；`done` 之前的异常都不会伪造成功。SSE 超时 300 秒。ADR-008 仍 PENDING 的断线恢复/续传/事件去重、显式取消协议、部分答案持久化、Chat/Citation 保留策略均未实现，前端也不得自行补协议。
 
 ## 8. 前后端接口对接流程
 
@@ -113,11 +146,28 @@ KnowledgeBase、Document、DocumentVersion、FileObject、Chunk 的实际 HTTP D
 1. 基础 DTO、错误响应和健康信息已实现；知识库接口已实现，认证前 tenantId 仍为开发输入。
 2. KnowledgeBase、FileObject、Document、DocumentVersion 元数据接口已实现；解析→切片→向量索引链路由 `processing_task` + `DocumentProcessingWorker` 落地，参数与一致性策略见 ADR-015/ADR-016（Proposed，待压测复核）。
 3. 按文档分页列出切片、删除/停用与重新索引已实现，切片管理不再依赖相似度检索结果；检索侧以 MySQL `chunk_vector.index_status=INDEXED` 为门禁。
-4. 对话生成 SSE，再接会话持久化与历史；确认引用结构与结束/错误事件。
+4. ✅ 对话生成 SSE、会话/消息/引用持久化已实现并通过真实 MySQL/Qdrant/Ollama 验证；侧栏历史仍为 localStorage，服务端会话删除与保留策略仍 PENDING。
 5. 评估任务与历史；Dashboard 统计依赖前述真实业务数据。
 6. 用户、租户 CRUD 与认证授权需按已确认安全决策实施，不能仅凭当前前端页面推导权限模型。
 
 ## 10. 当前后端接口实现与兼容注意事项
+
+### Chat / Conversation API（已实现并通过真实 MySQL、Qdrant、Ollama 验证）
+
+| 方法与路径 | 请求 | 成功响应 |
+| --- | --- | --- |
+| `POST /api/conversations` | JSON `{tenantId,userId,knowledgeBaseId,title?}`；ID 必填，title 最多 255 | 201 `ConversationResponse` |
+| `GET /api/conversations?tenantId={uuid}&userId={uuid}&page=1&size=20` | 四个查询参数；page ≥1，size 1–100 | 200 `{items,total,page,size}`，按更新时间倒序 |
+| `GET /api/conversations/{id}?tenantId={uuid}&userId={uuid}` | path 会话 ID + 两个查询参数 | 200 `ConversationDetailResponse`，含 messages/citations |
+| `POST /api/chat/stream` | 见第 7 节 `ChatStreamRequest` | 200 `text/event-stream`；五类事件 |
+
+`ConversationResponse`：`{id,tenantId,userId,knowledgeBaseId,title,status,createdAt,updatedAt}`。`ConversationDetailResponse` 额外含 `messages`；`ChatMessageResponse`：`{id,sequenceNo,role,content,status,modelName,errorCode,createdAt,completedAt,citations}`，`role` 为 `USER|ASSISTANT|SYSTEM|TOOL`；`CitationResponse`：`{id,rank,documentId,documentVersionId,chunkId,documentTitleSnapshot,excerptSnapshot,sourceLocator}`。时间字段为 `LocalDateTime`（无时区后缀），前端按字符串展示；`citation` 表没有 score。
+
+- 开发期访问校验：先按会话 ID 查未删除的 `chat_session`，不存在、属于其他租户/用户、已逻辑删除或状态不是 `ACTIVE` 一律 404；随后校验 tenant/user 状态和 `tenant_member.status=ACTIVE`（否则 403）；再校验会话绑定的知识库属于该租户且未删除。请求中的 tenantId/userId 可被伪造，**不是认证**，不能据此宣称生产级租户隔离。
+- 生成链路：读取知识库当前 embedding profile → `VectorService.searchKnowledgeBase` 在 Qdrant 强制 `tenantId + knowledgeBaseId + embeddingProfileId` filter → `RetrievalGate` 按 MySQL 丢弃未索引/缺失/版本不可用/文档删除/非活动版本 → ChatService 再核对 chunk/version/document 归属与状态 → 编号后的资料进入 Prompt → `ChatModel.stream`。未进入 Prompt 的资料不会发 `citation`；没有真实检索结果时不得虚构引用。
+- 持久化：发送后先写 USER 消息；仅当模型流完整结束且助手消息 + citations 在同一事务写入成功后发 `done`。检索失败、模型失败、落库失败发 `error`，不写 COMPLETED 助手消息；客户端断开也不写。当前没有多轮上下文拼装（只使用本次问题 + 检索资料），没有部分答案/STREAMING 状态持久化。
+- 既有测试和运行验证使用本机真实 MySQL/Qdrant 与 Ollama `qwen2.5:0.5b`；不依赖 Mock 回答。检索门禁用例覆盖其他租户/知识库、`DISABLED` 索引、文档/版本删除、非活动版本。详见 `Workspace/tasks/README.md` 阶段 5。
+- 未实现或 PENDING：`DELETE /api/conversations/{id}`、SSE 断线续传/事件去重/显式取消、Chat/Citation 保留与删除策略、模型供应商选择、多轮历史上下文、按 Profile 的多 Collection 路由。
 
 ### KnowledgeBase API（已实现并通过真实 MySQL HTTP 集成测试）
 
@@ -178,6 +228,9 @@ KnowledgeBase、Document、DocumentVersion、FileObject、Chunk 的实际 HTTP D
 
 ### 当前前端字段差异
 
+- Chat 页生成模式首次发送时调用 `POST /api/conversations`，把返回 ID 存入本地会话的 `serverId`，后续消息复用该服务端会话；侧栏列表、标题和删除仍是 localStorage 行为，不代表服务端会话历史已可视化。`userId` 取 `tenant.createdBy`，仍是开发期 UUID。
+- Chat 页会加载知识库列表并要求选择知识库；所选知识库只在首次创建服务端会话时生效，不能切换已创建会话的 KB。若当前开发库没有对应 `user`/`tenant_member` 记录，生成接口会返回真实 403，页面不会伪造回答。
+- `citation` 事件在前端映射为 `SearchResultList` 展示（chunkId、摘录、score、documentId/versionId/title/locator）；`citation` 事件的 `score` 不进入详情接口。生成失败时仍可能展示本次真实检索的引用，但会标注“助手消息未确认落库”。
 - 知识库创建前端现在发送 `{tenantId,createdBy,name,description}`，其中租户和创建者均来自共享 Pinia Store；页面需要先由开发者提供数据库中真实存在的 UUID。`tenantId`、`createdBy` 仍只是开发上下文，不是认证授权信息。
 - Store 不再默认使用 `default`。当前开发库查询到的租户/用户记录均带有 `doc-version-it-*` 集成测试标识，没有专用开发身份；因此 Store 初始为空，不能把测试 fixture 设成永久默认身份。租户 CRUD/发现接口仍不存在。
 - KnowledgeBase `description` 前端类型为 `string | null`，与后端允许空值一致；创建/编辑空描述时发送 `null`。
@@ -194,7 +247,7 @@ KnowledgeBase、Document、DocumentVersion、FileObject、Chunk 的实际 HTTP D
 - Spring Health 默认只承诺 status；当前配置开放 details。不要让页面依赖不稳定的内部组件字段，后端配置变化需同步校验 Dashboard。
 - KnowledgeBase 与 Document 列表均使用 page 从 1 开始的 `{items,total,page,size}`；其他分页接口仍需在开发前明确结构。
 - 文件上传正式字段是 `file` part 和 `knowledgeBaseId` 请求参数；不接收前端 tenantId/category。最大大小、允许扩展名由 `app.file.*` 配置控制。
-- Chat SSE 请求体字段与响应事件载荷目前未定；须兼容 POST JSON、`text/event-stream`、AbortSignal 断连以及明确终止语义。
+- Chat SSE 请求体与五类事件载荷已按第 7 节实现；新增字段前必须同步后端 DTO、前端解析、契约与 registry。未知事件和未知字段不得被前端当成回答正文，也不能绕开 `done` 的完成语义。
 - `domain.ts` 是预留契约，不是数据库 Schema。Entity 与前端字段之间应由后端 DTO 转换，时间、枚举、可空字段与删除语义需逐项定稿。
 - 当前路由 `meta.status` 是页面接入提示，不提供认证授权；租户/创建者 UUID 的开发输入不是安全边界。
 - Mapper/Entity 存在本身不构成 HTTP API；接口是否可用仍以 Controller、DTO、前端实际调用和验证结果为准。

@@ -16,13 +16,20 @@ export interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
   createdAt: string
-  /** 检索到的引用来源，来自已实现的 POST /api/vector/search。 */
+  /** 引用来源：仅检索来自 vector.search，生成模式来自 chat citation 事件。 */
   references?: VectorSearchResult[]
+  referenceSource?: 'vector-search' | 'citation'
+  /** 触发本条助手消息的用户提问；仅检索模式用于回答正文关键词加粗与引用命中标记。 */
+  question?: string
   streaming?: boolean
   error?: string
 }
 
-/** 会话列表与历史由后端提供后才为业务事实，当前仅本地暂存。 */
+/**
+ * 侧栏会话仍是浏览器本地暂存，便于保留仅检索模式的历史。
+ * serverId 非空表示该本地会话已在 POST /api/conversations 创建了服务端会话，
+ * 后续生成消息通过 /api/chat/stream 持久化。
+ */
 export interface Conversation {
   id: string
   title: string
@@ -30,8 +37,71 @@ export interface Conversation {
   createdAt: string
   updatedAt: string
   messages: ChatMessage[]
-  /** true 表示只存在浏览器 localStorage，后端会话接口待开发。 */
+  /** true 表示该记录本身没有服务端会话列表/删除接口支撑。 */
   localOnly: boolean
+  serverId?: string
+  /** 创建服务端会话时选择的知识库；后续生成不能切换到其他 KB。 */
+  serverKnowledgeBaseId?: string
+}
+
+/** GET /api/conversations 返回项；tenantId/userId 是开发期上下文，不是认证身份。 */
+export interface ServerConversation {
+  id: string
+  tenantId: string
+  userId: string
+  knowledgeBaseId: string
+  title: string
+  status: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ServerConversationPage {
+  items: ServerConversation[]
+  total: number
+  page: number
+  size: number
+}
+
+export interface ServerCitation {
+  id: string
+  rank: number
+  documentId: string
+  documentVersionId: string
+  chunkId: string
+  documentTitleSnapshot: string | null
+  excerptSnapshot: string | null
+  sourceLocator: string | null
+}
+
+export interface ServerChatMessage {
+  id: string
+  sequenceNo: number
+  role: 'USER' | 'ASSISTANT' | 'SYSTEM' | 'TOOL'
+  content: string
+  status: string
+  modelName: string | null
+  errorCode: string | null
+  createdAt: string
+  completedAt: string | null
+  citations: ServerCitation[]
+}
+
+export interface ServerConversationDetail extends ServerConversation {
+  messages: ServerChatMessage[]
+}
+
+/** SSE citation 载荷；score 只在事件中出现，citation 表没有 score 列。 */
+export interface ChatCitationEvent {
+  messageId: string
+  rank: number
+  documentId: string
+  documentVersionId: string
+  chunkId: string
+  score: number | null
+  documentTitleSnapshot: string | null
+  excerptSnapshot: string | null
+  sourceLocator: string | null
 }
 
 export interface EvaluationCase {
@@ -64,4 +134,70 @@ export interface AppUser {
   displayName?: string
   role?: string
   tenantId?: string
+}
+
+// ---------------------------------------------------------------- V1.0 P0 认证/授权（AUTH-01/TEN-01/ACL-01）
+
+/** /api/auth/me 与登录响应的用户视图；不含任何凭据。 */
+export interface AuthUser {
+  id: string
+  username: string | null
+  email: string | null
+  displayName: string
+  forcePasswordChange: boolean
+  systemAdmin: boolean
+}
+
+/** 当前用户在某个租户的成员关系。 */
+export interface Membership {
+  tenantId: string
+  tenantName: string
+  tenantSlug: string | null
+  role: 'OWNER' | 'ADMIN' | 'MEMBER'
+  status: 'INVITED' | 'ACTIVE' | 'REMOVED'
+}
+
+/** GET /api/admin/users 列表项（SYSTEM_ADMIN 管理面）。 */
+export interface AdminUserView {
+  id: string
+  username: string | null
+  email: string | null
+  displayName: string
+  status: string
+  forcePasswordChange: boolean
+  systemAdmin: boolean
+  createdAt: string
+}
+
+/** GET /api/admin/tenants 列表项。 */
+export interface TenantAdminView {
+  id: string
+  name: string
+  slug: string | null
+  status: string
+  createdAt: string
+  updatedAt: string
+}
+
+/** GET /api/tenants/{id}/members 列表项（OWNER/ADMIN 管理面）。 */
+export interface MemberView {
+  userId: string
+  username: string | null
+  email: string | null
+  displayName: string | null
+  userStatus: string | null
+  role: 'OWNER' | 'ADMIN' | 'MEMBER'
+  memberStatus: 'INVITED' | 'ACTIVE' | 'REMOVED'
+  joinedAt: string | null
+}
+
+/** GET /api/knowledge-bases/{id}/members 列表项（NEW-KB-1）。 */
+export interface KbMemberView {
+  id: string
+  userId: string
+  username: string | null
+  displayName: string | null
+  role: 'KB_ADMIN' | 'EDITOR' | 'VIEWER'
+  status: string
+  createdAt: string
 }

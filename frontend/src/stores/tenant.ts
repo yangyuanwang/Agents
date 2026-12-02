@@ -1,48 +1,33 @@
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 
-/** The unauthenticated development context must contain actual database UUIDs. */
-export const DEFAULT_TENANT_ID = ''
-export const DEFAULT_CREATED_BY = ''
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+import { useAuthStore } from './auth'
 
-const TENANT_KEY = 'rag-admin.tenantId'
-const CREATED_BY_KEY = 'rag-admin.createdBy'
-const CATEGORY_KEY = 'rag-admin.category'
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 export function isUuid(value: string | null | undefined): value is string {
   return Boolean(value && UUID_PATTERN.test(value.trim()))
 }
 
-function readStoredUuid(key: string, fallback: string): string {
-  const stored = localStorage.getItem(key)?.trim() ?? ''
-  if (isUuid(stored)) return stored
-  if (stored) localStorage.removeItem(key)
-  return fallback
-}
+const CATEGORY_KEY = 'rag-admin.category'
 
 export const useTenantStore = defineStore('tenant', () => {
-  const tenantId = ref(readStoredUuid(TENANT_KEY, DEFAULT_TENANT_ID))
-  const createdBy = ref(readStoredUuid(CREATED_BY_KEY, DEFAULT_CREATED_BY))
+  const auth = useAuthStore()
   const category = ref(localStorage.getItem(CATEGORY_KEY) || '')
 
-  watch(tenantId, (value) => localStorage.setItem(TENANT_KEY, value))
-  watch(createdBy, (value) => localStorage.setItem(CREATED_BY_KEY, value))
   watch(category, (value) => localStorage.setItem(CATEGORY_KEY, value))
 
-  function setTenantId(value: string): boolean {
-    const normalized = value.trim()
-    if (normalized && !isUuid(normalized)) return false
-    tenantId.value = normalized
-    return true
+  /**
+   * 认证接入后（AUTH-01/TEN-01）：tenantId/userId 不再来自开发环境变量或本地输入，
+   * 而是从 JWT Principal（活动租户 tid + 当前用户）派生；切租户走 auth.switchTenant。
+   */
+  const tenantId = computed(() => auth.activeTenantId || '')
+  const createdBy = computed(() => auth.user?.id ?? '')
+  const tenantLabel = computed(() => auth.activeMembership?.tenantName || '未选择租户')
+
+  function switchTo(tenantId: string): Promise<void> {
+    return auth.switchTenant(tenantId)
   }
 
-  function setCreatedBy(value: string): boolean {
-    const normalized = value.trim()
-    if (normalized && !isUuid(normalized)) return false
-    createdBy.value = normalized
-    return true
-  }
-
-  return { tenantId, createdBy, category, setTenantId, setCreatedBy }
+  return { tenantId, createdBy, category, tenantLabel, switchTo }
 })

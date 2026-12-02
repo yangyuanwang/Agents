@@ -8,3 +8,76 @@
   [32m➜[39m  [1mLocal[22m:   [36mhttp://127.0.0.1:[1m5173[22m/[39m
 [2m11:33:34[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/dashboard/DashboardView.vue, /src/components/SearchResultList.vue[22m
 [2m15:17:19[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/dashboard/DashboardView.vue, /src/components/PendingNotice.vue[22m
+[2m16:08:17[22m [31m[1m[vite][22m[39m [31mhttp proxy error: /actuator/health[39m
+AggregateError [ECONNREFUSED]: 
+    at internalConnectMultiple (node:net:1492:18)
+    at afterConnectMultiple (node:net:2161:7)
+[2m16:08:17[22m [31m[1m[vite][22m[39m [31mhttp proxy error: /api/users?tenantId=default[39m
+AggregateError [ECONNREFUSED]: 
+    at internalConnectMultiple (node:net:1492:18)
+    at afterConnectMultiple (node:net:2161:7)
+[2m16:08:20[22m [31m[1m[vite][22m[39m [31mhttp proxy error: /api/dashboard/stats[39m
+AggregateError [ECONNREFUSED]: 
+    at internalConnectMultiple (node:net:1492:18)
+    at afterConnectMultiple (node:net:2161:7)
+[2m16:08:20[22m [31m[1m[vite][22m[39m [31mhttp proxy error: /actuator/health[39m
+AggregateError [ECONNREFUSED]: 
+    at internalConnectMultiple (node:net:1492:18)
+    at afterConnectMultiple (node:net:2161:7)
+[2m16:08:39[22m [31m[1m[vite][22m[39m [31mhttp proxy error: /actuator/health[39m
+AggregateError [ECONNREFUSED]: 
+    at internalConnectMultiple (node:net:1492:18)
+    at afterConnectMultiple (node:net:2161:7)
+[2m16:08:39[22m [31m[1m[vite][22m[39m [31mhttp proxy error: /api/dashboard/stats[39m
+AggregateError [ECONNREFUSED]: 
+    at internalConnectMultiple (node:net:1492:18)
+    at afterConnectMultiple (node:net:2161:7)
+[2m16:11:25[22m [31m[1m[vite][22m[39m [31mhttp proxy error: /api/knowledge-bases[39m
+AggregateError [ECONNREFUSED]: 
+    at internalConnectMultiple (node:net:1492:18)
+    at afterConnectMultiple (node:net:2161:7)
+[2m16:11:26[22m [31m[1m[vite][22m[39m [31mhttp proxy error: /api/documents[39m
+AggregateError [ECONNREFUSED]: 
+    at internalConnectMultiple (node:net:1492:18)
+    at afterConnectMultiple (node:net:2161:7)
+[2m16:37:42[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/document/DocumentView.vue[22m
+[2m16:37:42[22m [31m[1m[vite][22m[39m [31m[2m(client)[22m[39m Pre-transform error: Failed to load url /src/api/document.ts (resolved id: D:/studyspace/Agent/frontend/src/api/document.ts) in D:/studyspace/Agent/frontend/src/views/document/DocumentView.vue. Does the file exist?
+[2m16:38:14[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/document/DocumentView.vue[22m
+[2m16:38:42[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/knowledge/KnowledgeView.vue[22m
+[2m16:39:00[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/document/DocumentView.vue[22m
+[2m16:40:43[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/document/DocumentView.vue[22m
+[2m16:40:59[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/knowledge/KnowledgeView.vue[22m
+[2m16:42:38[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/document/DocumentView.vue[22m
+[2m16:43:07[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/dashboard/DashboardView.vue, /src/components/PendingNotice.vue[22m
+[2m16:43:34[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/document/DocumentView.vue[22m
+[2m16:44:43[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/document/DocumentView.vue[22m
+[2m16:46:01[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/document/DocumentView.vue[22m
+[2m16:51:11[22m [31m[1m[vite][22m[39m [31mhttp proxy error: /actuator/health[39m
+AggregateError [ECONNREFUSED]: 
+    at internalConnectMultiple (node:net:1492:18)
+    at afterConnectMultiple (node:net:2161:7)
+[2m16:51:14[22m [31m[1m[vite][22m[39m [31mhttp proxy error: /actuator/health[39m
+AggregateError [ECONNREFUSED]: 
+    at internalConnectMultiple (node:net:1492:18)
+    at afterConnectMultiple (node:net:2161:7)
+[2m16:51:14[22m [31m[1m[vite][22m[39m [31mhttp proxy error: /api/dashboard/stats[39m
+AggregateError [ECONNREFUSED]: 
+    at internalConnectMultiple (node:net:1492:18)
+    at afterConnectMultiple (node:net:2161:7)
+[2m17:11:31[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/layouts/DefaultLayout.vue, /src/views/dashboard/DashboardView.vue, /src/views/document/ChunkListView.vue, /src/views/system/TenantView.vue, /src/views/chat/ChatView.vue, /src/views/system/UserView.vue, /src/views/document/DocumentView.vue, /src/views/knowledge/KnowledgeView.vue[22m
+[2m17:11:51[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/knowledge/KnowledgeView.vue, /src/views/document/DocumentView.vue[22m
+[2m17:12:06[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/document/DocumentView.vue[22m
+[2m17:12:19[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/layouts/DefaultLayout.vue[22m
+[2m17:12:56[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/knowledge/KnowledgeView.vue[22m
+[2m17:13:14[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/document/DocumentView.vue[22m
+[2m17:13:51[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/knowledge/KnowledgeView.vue, /src/views/document/DocumentView.vue[22m
+[2m17:17:11[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/knowledge/KnowledgeView.vue[22m
+[2m17:17:55[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/knowledge/KnowledgeView.vue[22m
+[2m17:18:03[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/knowledge/KnowledgeView.vue, /src/views/document/DocumentView.vue[22m
+[2m19:20:05[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/layouts/DefaultLayout.vue, /src/views/dashboard/DashboardView.vue, /src/views/document/ChunkListView.vue, /src/views/system/TenantView.vue, /src/views/chat/ChatView.vue, /src/views/system/UserView.vue, /src/views/document/DocumentView.vue, /src/views/knowledge/KnowledgeView.vue, /src/views/evaluation/EvaluationView.vue[22m
+[2m19:20:21[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/layouts/DefaultLayout.vue, /src/layouts/DefaultLayout.vue?vue&type=style&index=0&scoped=75d0be1e&lang.css[22m
+[2m19:20:34[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/knowledge/KnowledgeView.vue[22m
+[2m19:20:51[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/dashboard/DashboardView.vue[22m
+[2m19:20:51[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/views/document/DocumentView.vue[22m
+[2m19:21:06[22m [36m[1m[vite][22m[39m [32m.env.development.local changed, restarting server...[39m
+[2m19:21:06[22m [36m[1m[vite][22m[39m server restarted.

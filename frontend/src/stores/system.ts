@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 
 import { fetchHealth, fetchInfo } from '@/api/system'
 import { isApiError } from '@/api/http'
+import { HEALTH_STATUS_LABELS } from '@/utils/status'
 import type { HealthResponse } from '@/types/vector'
 
 export type BackendState = 'checking' | 'online' | 'offline' | 'unknown'
@@ -21,7 +22,9 @@ export const useSystemStore = defineStore('system', () => {
 
   const statusText = computed<string>(() => {
     if (state.value === 'online') {
-      return health.value?.status ? `在线（${health.value.status}）` : '在线'
+      // health.status（UP/DOWN）翻译成中文；UP 时不再重复标注"在线（正常）"。
+      const healthLabel = HEALTH_STATUS_LABELS[health.value?.status ?? ''] ?? health.value?.status
+      return !healthLabel || healthLabel === '正常' ? '在线' : `在线（${healthLabel}）`
     }
     if (state.value === 'offline') {
       return '不可达'

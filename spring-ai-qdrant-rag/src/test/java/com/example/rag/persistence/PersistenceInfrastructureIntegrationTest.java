@@ -37,12 +37,14 @@ class PersistenceInfrastructureIntegrationTest {
     @Test
     @Transactional
     void existingSchemaIsBaselinedAndUuidCrudRoundTrips() {
-        assertEquals(17, jdbc.queryForObject(
+        assertEquals(18, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND table_name <> 'flyway_schema_history'",
                 Integer.class));
-        assertEquals("2", flyway.info().current().getVersion().getVersion(),
-                "existing database baseline 1 should have logical-delete migration 2 applied");
+        assertEquals("4", flyway.info().current().getVersion().getVersion(),
+                "existing database baseline 1 should have all pending migrations applied");
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'knowledge_base' AND column_name = 'is_deleted' AND column_default = '0'", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'auth_refresh_token'", Integer.class),
+                "V4 新增 auth_refresh_token 表（AUTH-01）");
 
         UUID id = UUID.randomUUID();
         UserEntity user = new UserEntity();

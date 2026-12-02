@@ -3,11 +3,10 @@
  * VectorAddRequest / VectorSearchRequest / VectorSearchResult / AddResponse。
  */
 
-/** com.example.rag.dto.VectorAddRequest：四个字段都是 @NotBlank。 */
+/** com.example.rag.dto.VectorAddRequest：tenantId 由服务端按 JWT Principal 注入。 */
 export interface VectorAddRequest {
   id: string
   content: string
-  tenantId: string
   category: string
 }
 
@@ -17,10 +16,9 @@ export interface VectorAddResponse {
   status: string
 }
 
-/** com.example.rag.dto.VectorSearchRequest：topK 受 @Min(1) @Max(100) 约束。 */
+/** com.example.rag.dto.VectorSearchRequest：租户范围由服务端决定；topK 受 @Min(1) @Max(100) 约束。 */
 export interface VectorSearchRequest {
   query: string
-  tenantId: string
   topK: number
 }
 

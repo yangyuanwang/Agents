@@ -7,6 +7,7 @@ import com.example.rag.persistence.entity.FileObjectEntity;
 import com.example.rag.persistence.entity.KnowledgeBaseEntity;
 import com.example.rag.persistence.entity.ProcessingTaskEntity;
 import com.example.rag.persistence.entity.TenantEntity;
+import com.example.rag.persistence.entity.TenantMemberEntity;
 import com.example.rag.persistence.entity.UserEntity;
 import com.example.rag.dto.VectorSearchResult;
 import com.example.rag.persistence.mapper.ChunkMapper;
@@ -17,6 +18,7 @@ import com.example.rag.persistence.mapper.FileObjectMapper;
 import com.example.rag.persistence.mapper.KnowledgeBaseMapper;
 import com.example.rag.persistence.mapper.ProcessingTaskMapper;
 import com.example.rag.persistence.mapper.TenantMapper;
+import com.example.rag.persistence.mapper.TenantMemberMapper;
 import com.example.rag.persistence.mapper.UserMapper;
 import com.example.rag.service.LocalFileStorage;
 import com.example.rag.service.RetrievalGate;
@@ -26,6 +28,8 @@ import com.example.rag.service.processing.DocumentProcessingWorker;
 import com.example.rag.service.processing.ProcessingTaskService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.example.rag.support.IntegrationTestCleanup;
+import com.example.rag.support.TestAuthSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -90,7 +94,7 @@ class DocumentProcessingIntegrationTest {
 
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
-    @Autowired JdbcTemplate jdbc;
+    @Autowired JdbcTemplate jdbc; @Autowired TenantMemberMapper tenantMembers;
     @Autowired UserMapper users;
     @Autowired TenantMapper tenants;
     @Autowired KnowledgeBaseMapper knowledgeBases;
@@ -113,6 +117,7 @@ class DocumentProcessingIntegrationTest {
 
     @BeforeEach
     void fixture() {
+        IntegrationTestCleanup.cleanByPrefix(jdbc, "processing-it-");
         tag = "processing-it-" + UUID.randomUUID();
         user = UUID.randomUUID();
         tenant = UUID.randomUUID();
@@ -131,10 +136,17 @@ class DocumentProcessingIntegrationTest {
         k.setId(kb); k.setTenantId(tenant); k.setName(tag); k.setStatus("ACTIVE");
         k.setCreatedBy(user); k.setCreatedAt(now); k.setUpdatedAt(now);
         knowledgeBases.insert(k);
+        TenantMemberEntity m = new TenantMemberEntity();
+        m.setId(UUID.randomUUID()); m.setTenantId(tenant); m.setUserId(user);
+        m.setRole("OWNER"); m.setStatus("ACTIVE"); m.setJoinedAt(now);
+        m.setCreatedAt(now); m.setUpdatedAt(now);
+        tenantMembers.insert(m);
+        TestAuthSupport.useToken(user, tenant);
     }
 
     @AfterEach
     void cleanup() {
+        TestAuthSupport.clear();
         for (UUID document : documentIds) jdbc.update("UPDATE document SET active_version_id=NULL WHERE id=?", str(document));
         for (String version : idsAsStrings()) {
             jdbc.update("DELETE FROM citation WHERE chunk_id IN (SELECT id FROM chunk WHERE document_version_id=?)", version);
@@ -147,6 +159,7 @@ class DocumentProcessingIntegrationTest {
         jdbc.update("DELETE FROM file_object WHERE tenant_id=?", str(tenant));
         jdbc.update("DELETE FROM knowledge_base WHERE id=?", str(kb));
         cleanupCreatedProfiles();
+        jdbc.update("DELETE FROM tenant_member WHERE tenant_id=?", str(tenant));
         jdbc.update("DELETE FROM tenant WHERE id=?", str(tenant));
         jdbc.update("DELETE FROM `user` WHERE id=?", str(user));
     }
@@ -323,6 +336,9 @@ class DocumentProcessingIntegrationTest {
         UUID file = createFile(paragraph("门禁测试正文", 500).getBytes(StandardCharsets.UTF_8));
         UUID version = createVersion(document, file, "gate.txt");
         assertEquals(1, worker.drainOnce(5));
+        // DR-12：只有活动版本参与检索，先激活再验证门禁
+        mvc.perform(put("/api/documents/" + document + "/active-version").contentType("application/json")
+                .content("{\"versionId\":\"" + version + "\"}")).andExpect(status().isOk());
         List<String> chunkIds = chunkIdsOf(version);
         UUID profileId = knowledgeBases.selectById(kb).getActiveEmbeddingProfileId();
         assertNotNull(profileId);

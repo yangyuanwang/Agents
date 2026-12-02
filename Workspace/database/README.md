@@ -2,10 +2,11 @@
 
 ## 当前状态
 
-- 当前阶段：**本机开发 MySQL 初始化 schema 已创建并完成元数据验证**。
-- 初始化脚本：[`schema-mysql.sql`](schema-mysql.sql)；部署验证：[`schema-deployment-report.md`](schema-deployment-report.md)。
-- 下一阶段：Spring Boot 持久化基础设施（连接配置、MyBatis/MyBatis-Plus 选择与配置、映射/Mapper、事务、Flyway 增量迁移、基础 CRUD 和租户隔离测试）。
-- MySQL 业务表已在本机开发环境初始化；Java 业务实体、Repository 和 Flyway 版本管理尚未实现。
+- 当前阶段：本机开发 MySQL 17 张业务表已部署，Flyway 当前版本为 V3；UUID 列已转换为可读 `CHAR(36)`。
+- 基准结构：[`schema-mysql.sql`](schema-mysql.sql)；部署记录：[`schema-deployment-report.md`](schema-deployment-report.md)。
+- UUID 存储决策：[`../decisions/ADR-014-uuid-char-storage.md`](../decisions/ADR-014-uuid-char-storage.md)。
+- Flyway V3 保留了现有 UUID 值并重建相关索引和外键；当前开发库已通过元数据及 HTTP 查询核对。
+- V4（AUTH-01/TEN-01/ACL-01 配套）：`user` 增加账号安全列（force_password_change/failed_login_count/locked_until/system_role）、`tenant` 增加 `slug` 唯一键、`tenant_member` 增加邀请列（invited_by/invitation_token_hash/invitation_expires_at）、新增 `auth_refresh_token` 表（refresh 令牌仅存 SHA-256 哈希）。基准 SQL 已同步。
 ## 权威文档（只保留三个主文档）
 
 1.  [`logical-model.md`](logical-model.md)：17 个逻辑实体、ER

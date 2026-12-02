@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter, type RouteRecordRaw } from 'vue-router'
-import { ElMessage } from 'element-plus'
 
 import StatusLight from '@/components/StatusLight.vue'
+import { ElMessage } from 'element-plus'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { useSystemStore } from '@/stores/system'
-import { isUuid, useTenantStore } from '@/stores/tenant'
+import { useTenantStore } from '@/stores/tenant'
 
 interface MenuEntry {
   path: string
@@ -20,10 +21,14 @@ const route = useRoute()
 const router = useRouter()
 const app = useAppStore()
 const system = useSystemStore()
+const auth = useAuthStore()
 const tenant = useTenantStore()
 
 const compact = ref(false)
-const tenantDraft = ref(tenant.tenantId)
+const switchingTenant = ref(false)
+
+const activeTenants = computed(() => auth.memberships.filter((item) => item.status === 'ACTIVE'))
+const avatarText = computed(() => (auth.user?.displayName ?? auth.user?.username ?? '?').slice(0, 1).toUpperCase())
 
 const menuEntries = computed<MenuEntry[]>(() => {
   const root = router.options.routes.find((item) => item.path === '/') as RouteRecordRaw | undefined
@@ -64,22 +69,38 @@ function statusTag(status: string): { label: string; type: 'success' | 'warning'
   return { label: '部分接入', type: 'primary' }
 }
 
-function applyTenant() {
-  const value = tenantDraft.value.trim()
-  if (!isUuid(value)) {
-    ElMessage.warning('请输入数据库中已存在的租户 UUID；当前开发身份未设置')
-    tenantDraft.value = tenant.tenantId
-    return
-  }
-  tenant.setTenantId(value)
-  ElMessage.success(`检索过滤条件已切换为 tenantId = ${value}`)
-}
-
 function onResize() {
   compact.value = window.innerWidth < 960
   if (compact.value) {
     app.sidebarCollapsed = true
   }
+}
+
+async function onTenantCommand(command: string | number | object) {
+  if (command === 'logout') {
+    await onLogout()
+    return
+  }
+  await onSwitchTenant(String(command))
+}
+
+async function onSwitchTenant(tenantId: string) {
+  if (tenantId === auth.activeTenantId) return
+  switchingTenant.value = true
+  try {
+    await tenant.switchTo(tenantId)
+    ElMessage.success('已切换租户')
+    // 租户上下文变了，当前页面的数据需要按新租户重新拉取
+    await router.replace({ path: route.path, query: { __t: Date.now().toString() } })
+    window.location.reload()
+  } finally {
+    switchingTenant.value = false
+  }
+}
+
+async function onLogout() {
+  await auth.logout()
+  await router.replace({ name: 'login' })
 }
 
 onMounted(() => {
@@ -138,20 +159,44 @@ onBeforeUnmount(() => {
 
         <div class="layout__header-right">
           <div class="layout__tenant">
-            <span class="layout__tenant-label">tenantId</span>
-            <el-input
-              v-model="tenantDraft"
-              size="small"
-              class="layout__tenant-input"
-              placeholder="租户标识"
-              @keyup.enter="applyTenant"
-              @blur="applyTenant"
-            />
+            <el-dropdown trigger="click" @command="onTenantCommand">
+              <span class="layout__tenant-trigger">
+                <el-tag size="small" type="primary" effect="plain">租户：{{ tenant.tenantLabel }}</el-tag>
+                <el-icon><ArrowDown /></el-icon>
+              </span>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item
+                    v-for="item in activeTenants"
+                    :key="item.tenantId"
+                    :command="item.tenantId"
+                    :disabled="item.tenantId === auth.activeTenantId"
+                  >
+                    {{ item.tenantName }}（{{ item.role }}）
+                  </el-dropdown-item>
+                  <el-dropdown-item v-if="activeTenants.length === 0" disabled>暂无可用租户</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
           <el-button size="small" text :loading="system.state === 'checking'" @click="system.refresh()">
             <el-icon><Refresh /></el-icon>
           </el-button>
           <StatusLight :state="system.state" :text="system.statusText" />
+          <el-dropdown trigger="click">
+            <span class="layout__user-trigger">
+              <el-avatar :size="26">{{ avatarText }}</el-avatar>
+            </span>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item disabled>
+                  {{ auth.user?.displayName }}（{{ auth.activeMembership?.role ?? '无租户角色' }}）
+                </el-dropdown-item>
+                <el-dropdown-item v-if="auth.user?.systemAdmin" disabled>系统管理员</el-dropdown-item>
+                <el-dropdown-item divided command="logout">退出登录</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
       </header>
 
@@ -297,14 +342,13 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
-.layout__tenant-label {
-  font-size: 12px;
-  color: var(--app-text-muted);
-  font-family: 'JetBrains Mono', Consolas, monospace;
-}
-
-.layout__tenant-input {
-  width: 150px;
+.layout__tenant-trigger,
+.layout__user-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
 }
 
 .layout__main {
@@ -329,10 +373,6 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 768px) {
-  .layout__tenant-input {
-    width: 96px;
-  }
-
   .layout__main {
     padding: 14px;
   }

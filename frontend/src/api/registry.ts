@@ -2,17 +2,124 @@ import type { ApiEndpoint } from '@/types/api'
 
 /**
  * 接口清单的唯一来源：后端加接口时改这里，Dashboard 与页面的状态标记都跟着变。
- * available 判定依据是 src/main/java/com/example/rag/controller/VectorController.java
- * 与 application.yml 里暴露的 actuator 端点。
+ * available 判定依据是后端 Controller 与集成测试的真实实现。
  */
 export const API_ENDPOINTS: ApiEndpoint[] = [
+  {
+    key: 'auth.login',
+    name: '登录',
+    method: 'POST',
+    path: '/api/auth/login',
+    status: 'available',
+    note: 'NEW-AUTH-1：{identifier,password} -> {accessToken,expiresIn,refreshToken,user}；Argon2id 校验、失败锁定 423、限流 429；refresh 另以 HttpOnly Cookie 下发。',
+    usedBy: ['登录页']
+  },
+  {
+    key: 'auth.refresh',
+    name: '刷新令牌',
+    method: 'POST',
+    path: '/api/auth/refresh',
+    status: 'available',
+    note: 'NEW-AUTH-2：refresh 轮换，重用检测 409 TOKEN_REUSE 并撤销整族。',
+    usedBy: ['HTTP/SSE 拦截器']
+  },
+  {
+    key: 'auth.logout',
+    name: '注销',
+    method: 'POST',
+    path: '/api/auth/logout',
+    status: 'available',
+    note: 'NEW-AUTH-3：撤销当前设备族，幂等 200。',
+    usedBy: ['顶部导航']
+  },
+  {
+    key: 'auth.me',
+    name: '当前用户',
+    method: 'GET',
+    path: '/api/auth/me',
+    status: 'available',
+    note: 'NEW-AUTH-4：返回用户与租户成员关系。',
+    usedBy: ['登录态']
+  },
+  {
+    key: 'auth.change-password',
+    name: '修改密码',
+    method: 'POST',
+    path: '/api/auth/change-password',
+    status: 'available',
+    note: 'NEW-AUTH-5：204；改密撤销全部 refresh。',
+    usedBy: ['登录页']
+  },
+  {
+    key: 'admin.users',
+    name: '用户管理（SYSTEM_ADMIN）',
+    method: 'GET',
+    path: '/api/admin/users',
+    status: 'available',
+    note: 'DR-02/04：关闭公开注册；创建/重置下发一次性初始密码并强制改密；禁用即撤销全部 refresh。',
+    usedBy: ['用户管理']
+  },
+  {
+    key: 'admin.tenants',
+    name: '租户管理（SYSTEM_ADMIN）',
+    method: 'POST',
+    path: '/api/admin/tenants',
+    status: 'available',
+    note: 'NEW-TEN-1：slug 唯一（409 SLUG_EXISTS），可选指定首个 OWNER；停用租户拒绝全部业务读写。',
+    usedBy: ['租户管理']
+  },
+  {
+    key: 'tenant.list',
+    name: '我的成员租户',
+    method: 'GET',
+    path: '/api/tenants',
+    status: 'available',
+    note: 'TEN-01：返回当前用户的成员租户列表（含角色/状态）。',
+    usedBy: ['租户切换', '租户管理']
+  },
+  {
+    key: 'tenant.switch',
+    name: '切换活动租户',
+    method: 'POST',
+    path: '/api/tenants/{id}/switch',
+    status: 'available',
+    note: 'TEN-01：校验 ACTIVE 成员关系后换发含新 tid 的 access token。',
+    usedBy: ['租户切换']
+  },
+  {
+    key: 'tenant.members',
+    name: '租户成员管理',
+    method: 'GET',
+    path: '/api/tenants/{id}/members',
+    status: 'available',
+    note: 'NEW-TEN-2：OWNER/ADMIN 邀请（一次性令牌 7 日）、角色调整与移除；最后 OWNER 不可移除（409 OWNER_INVARIANT）。',
+    usedBy: ['租户管理']
+  },
+  {
+    key: 'tenant.owner-transfer',
+    name: 'OWNER 转让',
+    method: 'POST',
+    path: '/api/tenants/{id}/owner-transfer',
+    status: 'available',
+    note: 'NEW-TEN-3：仅 OWNER；单事务旧 OWNER 降 ADMIN、新 OWNER 激活。',
+    usedBy: ['租户管理']
+  },
+  {
+    key: 'kb.members',
+    name: 'KB 成员授权',
+    method: 'GET',
+    path: '/api/knowledge-bases/{id}/members',
+    status: 'available',
+    note: 'NEW-KB-1：KB_ADMIN/EDITOR/VIEWER；管理权为 OWNER/ADMIN 或 KB_ADMIN；重复授予 409、移除幂等 204。',
+    usedBy: ['知识库管理']
+  },
   {
     key: 'vector.add',
     name: '写入向量片段',
     method: 'POST',
     path: '/api/vector/add',
     status: 'available',
-    note: '入参 id/content/tenantId/category 全部 @NotBlank，返回 {id, status:"stored"}，状态码 201。',
+    note: '入参 id/content/category；tenantId 由服务端按 JWT Principal 注入，仅租户 OWNER/ADMIN 可调用，201 返回 {id, status:"stored"}。',
     usedBy: ['文档管理', '向量写入']
   },
   {
@@ -21,7 +128,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'POST',
     path: '/api/vector/search',
     status: 'available',
-    note: '入参 query/tenantId/topK(1..100)，返回 [{id, content, score, metadata}]；租户过滤在 Qdrant 侧执行。',
+    note: '入参 query/topK(1..100)，返回 [{id, content, score, metadata}]；租户范围由服务端按 JWT Principal 决定并在 Qdrant 侧过滤。',
     usedBy: ['切片管理', 'AI 对话（引用来源）', 'RAG 评估']
   },
   {
@@ -47,17 +154,44 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     name: '对话生成（SSE）',
     method: 'POST',
     path: '/api/chat/stream',
-    status: 'pending',
-    note: '后端没有 ChatController，也没有把 ChatClient/ChatModel 接到任何 REST 入口。',
+    status: 'available',
+    note: 'Bearer JWT 认证；请求 {conversationId,message,topK}，响应 text/event-stream，事件固定为 message_start/delta/citation/done/error。校验失败在流开始前返回 400/401/403/404 JSON。',
+    usedBy: ['AI 对话']
+  },
+  {
+    key: 'conversation.create',
+    name: '创建服务端会话',
+    method: 'POST',
+    path: '/api/conversations',
+    status: 'available',
+    note: 'Bearer JWT 认证；请求 {knowledgeBaseId,title?}，201 返回会话 DTO，归属当前登录用户与活动租户（tid claim）。',
     usedBy: ['AI 对话']
   },
   {
     key: 'conversation.list',
-    name: '会话列表 / 历史',
+    name: '服务端会话列表',
     method: 'GET',
     path: '/api/conversations',
+    status: 'available',
+    note: 'Bearer JWT 认证；GET ?page=1&size=20，返回当前用户的会话分页 {items,total,page,size}。侧栏会话列表目前仍是浏览器 localStorage。',
+    usedBy: ['AI 对话']
+  },
+  {
+    key: 'conversation.detail',
+    name: '服务端会话详情',
+    method: 'GET',
+    path: '/api/conversations/{id}',
+    status: 'available',
+    note: 'Bearer JWT 认证；返回会话及 messages/citations；citation 表没有 score 列，详情不含检索分数。不存在、已删除或越权返回 404。',
+    usedBy: ['AI 对话']
+  },
+  {
+    key: 'conversation.delete',
+    name: '删除服务端会话',
+    method: 'DELETE',
+    path: '/api/conversations/{id}',
     status: 'pending',
-    note: '需要后端持久化会话与消息；当前对话记录只存在浏览器 localStorage。',
+    note: 'ADR-012 只确认用户可删除自己的会话；保留期、物理清理与接口语义仍为 PENDING。页面当前只删除本地记录。',
     usedBy: ['AI 对话']
   },
   {
@@ -66,7 +200,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'GET',
     path: '/api/knowledge-bases',
     status: 'available',
-    note: 'GET /api/knowledge-bases?tenantId={uuid}&page=1&size=20 返回 {items,total,page,size}；开发期租户输入，不代表可信授权。',
+    note: 'Bearer JWT 认证；OWNER/ADMIN 返回全租户 KB，MEMBER 仅返回显式授权的 KB（ACL-01）。分页 {items,total,page,size}。',
     usedBy: ['知识库管理', '首页 Dashboard']
   },
   {
@@ -75,7 +209,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'POST',
     path: '/api/knowledge-bases',
     status: 'available',
-    note: 'POST 请求 tenantId/createdBy/name/description，成功 201 并返回知识库 DTO；tenantId/createdBy 为临时开发上下文。',
+    note: 'Bearer JWT 认证；请求 {name,description}，成功 201 并返回知识库 DTO；租户 OWNER/ADMIN 可创建，创建者自动成为 KB_ADMIN（DR-07）。',
     usedBy: ['知识库管理']
   },
   {
@@ -84,7 +218,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'PUT',
     path: '/api/knowledge-bases/{id}',
     status: 'available',
-    note: 'PUT 请求 name/description，返回更新后的知识库 DTO；已删除或不存在返回 404。',
+    note: 'Bearer JWT 认证；请求 name/description，需要 KB_ADMIN（或租户 OWNER/ADMIN）；已删除或不存在返回 404。',
     usedBy: ['知识库管理']
   },
   {
@@ -93,7 +227,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'DELETE',
     path: '/api/knowledge-bases/{id}',
     status: 'available',
-    note: 'DELETE 返回 204；执行逻辑删除并保留关联数据，重复删除或不存在返回 404。',
+    note: 'Bearer JWT 认证；DELETE 返回 204；执行逻辑删除并保留关联数据，重复删除或不存在返回 404。',
     usedBy: ['知识库管理']
   },
   {
@@ -102,7 +236,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'POST',
     path: '/api/files/upload',
     status: 'available',
-    note: 'multipart/form-data：knowledgeBaseId、file；201 返回 FileObject DTO。上传仅保存文件对象，不代表 DocumentVersion 已创建。',
+    note: 'Bearer JWT 认证；multipart/form-data：knowledgeBaseId、file；需 KB EDITOR+。201 返回 FileObject DTO。',
     usedBy: ['文档管理']
   },
   {
@@ -111,17 +245,8 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'GET',
     path: '/api/documents',
     status: 'available',
-    note: 'GET /api/documents?knowledgeBaseId&page&size&keyword；返回 {items,total,page,size}，page 从 1 开始。',
+    note: 'Bearer JWT 认证；GET /api/documents?knowledgeBaseId&page&size&keyword，需 KB VIEWER+；返回 {items,total,page,size}。',
     usedBy: ['文档管理', '首页 Dashboard']
-  },
-  {
-    key: 'document.delete',
-    name: '删除文档',
-    method: 'DELETE',
-    path: '/api/documents/{id}',
-    status: 'available',
-    note: 'DELETE /api/documents/{id}?knowledgeBaseId=...；成功返回 204。',
-    usedBy: ['文档管理']
   },
   {
     key: 'document.create',
@@ -129,7 +254,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'POST',
     path: '/api/documents',
     status: 'available',
-    note: '请求 {knowledgeBaseId,displayName}；成功 201 返回 Document DTO。',
+    note: 'Bearer JWT 认证；请求 {knowledgeBaseId,displayName}，需 KB EDITOR+；成功 201 返回 Document DTO。',
     usedBy: ['文档管理']
   },
   {
@@ -138,7 +263,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'GET',
     path: '/api/documents/{id}',
     status: 'available',
-    note: '查询参数 knowledgeBaseId；返回 Document DTO 及服务端当前版本信息。',
+    note: 'Bearer JWT 认证；查询参数 knowledgeBaseId，需 KB VIEWER+；返回 Document DTO 及服务端当前版本信息。',
     usedBy: ['文档管理']
   },
   {
@@ -147,7 +272,16 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'PUT',
     path: '/api/documents/{id}',
     status: 'available',
-    note: '查询参数 knowledgeBaseId，请求 {displayName}；返回更新后的 Document DTO。',
+    note: 'Bearer JWT 认证；查询参数 knowledgeBaseId，请求 {displayName}，需 KB EDITOR+。',
+    usedBy: ['文档管理']
+  },
+  {
+    key: 'document.delete',
+    name: '删除文档',
+    method: 'DELETE',
+    path: '/api/documents/{id}',
+    status: 'available',
+    note: 'Bearer JWT 认证；DELETE /api/documents/{id}?knowledgeBaseId=...，需 KB EDITOR+；成功返回 204。',
     usedBy: ['文档管理']
   },
   {
@@ -156,7 +290,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'GET',
     path: '/api/documents/{id}/versions',
     status: 'available',
-    note: '返回该文档版本 DTO 数组；版本号及状态来自服务端。',
+    note: 'Bearer JWT 认证；需 KB VIEWER+；返回该文档版本 DTO 数组。',
     usedBy: ['文档管理']
   },
   {
@@ -165,7 +299,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'GET',
     path: '/api/documents/{id}/versions/{versionId}',
     status: 'available',
-    note: '返回版本 DTO，包括 fileObjectId、sha256、mediaType、大小、原文件名、status、errorCode、errorMessage、activatedAt。',
+    note: 'Bearer JWT 认证；返回版本 DTO，包括 fileObjectId、sha256、mediaType、大小、原文件名、status、errorCode、errorMessage、activatedAt。',
     usedBy: ['文档管理']
   },
   {
@@ -174,7 +308,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'POST',
     path: '/api/documents/{id}/versions',
     status: 'available',
-    note: '请求 {fileObjectId,originalFilename}；成功 201，状态为 UPLOADED，版本号由后端生成，同时登记处理任务，解析/切片/索引由 Worker 异步完成。',
+    note: 'Bearer JWT 认证；请求 {fileObjectId,originalFilename}，需 KB EDITOR+；成功 201，状态 UPLOADED，Worker 异步处理。',
     usedBy: ['文档管理']
   },
   {
@@ -183,7 +317,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'PUT',
     path: '/api/documents/{id}/active-version',
     status: 'available',
-    note: '请求 {versionId}；仅 COMPLETED 版本可切换，返回更新后的 Document DTO。',
+    note: 'Bearer JWT 认证；请求 {versionId}，需 KB EDITOR+；仅 COMPLETED 版本可切换。DR-12：只有活动版本参与检索。',
     usedBy: ['文档管理']
   },
   {
@@ -192,7 +326,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'GET',
     path: '/api/documents/{id}/chunks',
     status: 'available',
-    note: '查询参数 knowledgeBaseId 必填，versionId 可选（默认活动版本，无活动版本时取最新版本），page 从 1 起、size 1..100。返回 {items,total,page,size,documentId,documentVersionId,versionNo,versionStatus,embeddingProfileId,errorCode,errorMessage}；items[] 含 indexStatus（INDEXED/PENDING/FAILED/DELETED/DISABLED/NONE）。',
+    note: 'Bearer JWT 认证；查询参数 knowledgeBaseId 必填，versionId 可选（默认活动版本），需 KB VIEWER+。items[] 含 indexStatus（INDEXED/PENDING/FAILED/DELETED/DISABLED/NONE）。',
     usedBy: ['切片管理']
   },
   {
@@ -201,7 +335,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'DELETE',
     path: '/api/chunks/{id}',
     status: 'available',
-    note: '查询参数 knowledgeBaseId 必填。先让索引失效再删向量点，最后清理文本行；被历史引用（citation）的切片只删索引、保留正文。返回 {id,indexRemoved,chunkRowDeleted,retainedForCitations,cleanupScheduled}；向量点未确认删除时 cleanupScheduled=true 并登记异步清理任务。',
+    note: 'Bearer JWT 认证；需 KB EDITOR+。先失效索引再删向量点，被历史引用的切片只删索引保留正文；返回 {id,indexRemoved,chunkRowDeleted,retainedForCitations,cleanupScheduled}。',
     usedBy: ['切片管理']
   },
   {
@@ -210,7 +344,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'POST',
     path: '/api/chunks/{id}/reindex',
     status: 'available',
-    note: '查询参数 knowledgeBaseId 必填；成功 202 返回 {status:"queued"}。只登记 INDEX_CHUNK 任务，由 Worker 重新 embedding，实际写入是异步的。',
+    note: 'Bearer JWT 认证；需 KB EDITOR+；202 {status:"queued"}，由 Worker 重新 embedding。',
     usedBy: ['切片管理']
   },
   {
@@ -239,60 +373,6 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     status: 'pending',
     note: '知识库数 / 文档数 / 对话数 / 检索次数需要后端聚合，前端不做估算。',
     usedBy: ['首页 Dashboard']
-  },
-  {
-    key: 'tenant.list',
-    name: '租户管理',
-    method: 'GET',
-    path: '/api/tenants',
-    status: 'pending',
-    note: '后端已有 tenantId 过滤字段，但没有租户 CRUD 与鉴权。',
-    usedBy: ['租户管理']
-  },
-  {
-    key: 'user.list',
-    name: '用户与权限',
-    method: 'GET',
-    path: '/api/users',
-    status: 'pending',
-    note: '后端无 Spring Security / 登录接口，前端也没有伪造 token。',
-    usedBy: ['用户管理']
-  },
-  {
-    key: 'user.create',
-    name: '新建用户',
-    method: 'POST',
-    path: '/api/users',
-    status: 'pending',
-    note: '待后端定义用户表与角色；前端按钮会真实发起请求并收到 404。',
-    usedBy: ['用户管理']
-  },
-  {
-    key: 'user.delete',
-    name: '删除用户',
-    method: 'DELETE',
-    path: '/api/users/{id}',
-    status: 'pending',
-    note: '待开发。',
-    usedBy: ['用户管理']
-  },
-  {
-    key: 'tenant.create',
-    name: '新建租户',
-    method: 'POST',
-    path: '/api/tenants',
-    status: 'pending',
-    note: '租户隔离目前是 VectorService 里的 tenantId 元数据过滤条件，没有租户实体与配额接口。',
-    usedBy: ['租户管理']
-  },
-  {
-    key: 'tenant.delete',
-    name: '删除租户',
-    method: 'DELETE',
-    path: '/api/tenants/{id}',
-    status: 'pending',
-    note: '待开发，需同步清理该 tenantId 下的向量。',
-    usedBy: ['租户管理']
   }
 ]
 

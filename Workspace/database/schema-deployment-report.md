@@ -38,3 +38,9 @@
 - Profile SYSTEM/TENANT OR 归属、FileObject 同行锁协议及动态权限依赖服务层实现，DDL 单独不能保证。
 - CHECK、FK 删除动作、状态枚举及原设计中其他 PENDING 的业务实现细节仍按决策文档保留。
 - 本次只验证元数据结构，不代表应用实体/Mapper 已实现或 CRUD 测试通过。
+
+## UUID 存储变更（ADR-014）
+
+ADR-014 已将全库 UUID 列统一改为 `CHAR(36) CHARACTER SET ascii COLLATE ascii_bin`。Flyway V3 于 2026-11-26 在本机 MySQL 8.0 开发库执行成功：53 个 UUID 列转为文本，0 个 `BINARY(16)` UUID 列残留，0 个临时转换列残留；31 个外键、17 个业务表主键及 `ck_profile_scope_owner` 均已恢复。SHA256 的 3 个 `BINARY(32)` 列保持不变。
+
+迁移前备份位于 `C:\Users\91947\AppData\Local\Temp\rag-before-uuid-char-v3.sql`。迁移执行期间遇到两个已修复问题：MySQL JDBC 索引元数据列名差异，以及 `embedding_profile` 的 CHECK 约束阻止列转换。两次失败均在数据转换完成前/过程中触发；使用 Flyway `repair` 清理失败记录后完成迁移，没有手工编辑 `flyway_schema_history`。最终 HTTP 知识库列表返回规范 UUID 字符串，Actuator health 为 UP。

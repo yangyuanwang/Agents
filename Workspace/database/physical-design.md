@@ -3,8 +3,7 @@
 状态：**整合版物理设计基准（字段与关系候选已统一；实现细节仍有
 PENDING）。本文件是当前唯一物理设计正文，不等于已冻结
 DDL，也不授权建表或迁移。** 本设计覆盖逻辑模型既有 17
-个实体，不增加正式实体。实现现状仍以源码为准：当前 MySQL 仅有 JDBC
-配置，没有业务实体、Repository、DDL 或迁移。
+个实体，不增加正式实体。实现现状仍以源码和数据库为准；UUID 存储类型以 ADR-014 的 CHAR(36) 决策为准。
 
 ## 1. 范围与状态标记
 
@@ -40,8 +39,8 @@ DocumentVersion（包括非活动历史版本）只要仍保留，均构成有�
   -----------------------------------------------------------------------------------------------------------------------------------
   项目                    统一建议                                                                      状态
   ----------------------- ----------------------------------------------------------------------------- -----------------------------
-  ID                      UUID v4/随机 UUID，MySQL `BINARY(16)`；Java UUID 与 Qdrant Point UUID         推导建议；UUID
-                          使用同一网络序 16 字节编码                                                    版本与字节序最终确认 PENDING
+  ID                      UUID v4/随机 UUID，MySQL `CHAR(36) CHARACTER SET ascii COLLATE ascii_bin`；Java UUID 与 Qdrant Point UUID         ADR-014 已确认
+                          使用相同的规范小写 UUID 文本
 
   时间                    UTC `DATETIME(3)`，应用统一注入/更新；API 展示层转换时区                      推导建议
 
@@ -82,7 +81,7 @@ DocumentVersion（包括非活动历史版本）只要仍保留，均构成有�
   ----------------------------------------------------------------------------------------------------------------------------
   字段            MySQL 类型建议             PK           NULL 默认       用途 / 状态
   --------------- -------------- -------------- -------------- ---------- ----------------------------------------------------
-  id              BINARY(16)                 是             否 无         全局身份；推导建议
+  id              CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 是             否 无         全局身份；推导建议
 
   username        VARCHAR(100)               否             是 NULL       可选登录名；推导建议
 
@@ -94,6 +93,14 @@ DocumentVersion（包括非活动历史版本）只要仍保留，均构成有�
   display_name    VARCHAR(150)               否             否 无         展示名；推导建议
 
   status          VARCHAR(24)                否             否 无         账户可用状态；推导建议，枚举 PENDING
+
+  force_password_change TINYINT              否             否 0           首次登录强制改密标记；V4 新增（AUTH-01）
+
+  failed_login_count INT                     否             否 0           连续失败计数，成功登录清零；V4 新增
+
+  locked_until    DATETIME(3)                否             是 NULL       锁定截止时间（10 次/15 分钟锁 15 分钟，DR-03）；V4 新增
+
+  system_role     VARCHAR(24)                否             是 NULL       NULL 为普通用户；'SYSTEM_ADMIN' 全局运维主体（DR-02/06）；V4 新增
 
   created_at      DATETIME(3)                否             否 无         建立时间；推导建议
 
@@ -111,9 +118,11 @@ PENDING。敏感值不写日志。索引另列在第 6 节。
   -----------------------------------------------------------------------------------------
   字段         MySQL 类型建议             PK           NULL 默认       用途 / 状态
   ------------ -------------- -------------- -------------- ---------- --------------------
-  id           BINARY(16)                 是             否 无         租户 ID；推导建议
+  id           CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 是             否 无         租户 ID；推导建议
 
   name         VARCHAR(160)               否             否 无         租户名称；推导建议
+
+  slug         VARCHAR(100)               否             是 NULL       租户短标识，唯一索引 uq_tenant_slug（NULL 允许多行，新租户必须提供）；V4 新增（TEN-01）
 
   status       VARCHAR(24)                否             否 无         租户生命周期；枚举
                                                                        PENDING
@@ -134,16 +143,22 @@ PENDING。敏感值不写日志。索引另列在第 6 节。
   字段         MySQL                     PK           NULL 默认       用途 / 状态
                类型建议                                               
   ------------ ------------- -------------- -------------- ---------- ------------------------------
-  id           BINARY(16)                是             否 无         关系行 ID；推导建议
+  id           CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                是             否 无         关系行 ID；推导建议
 
-  tenant_id    BINARY(16)                否             否 无         Tenant FK；已确认关系
+  tenant_id    CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                否             否 无         Tenant FK；已确认关系
 
-  user_id      BINARY(16)                否             否 无         User FK；已确认关系
+  user_id      CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                否             否 无         User FK；已确认关系
 
   role         VARCHAR(16)               否             否 无         OWNER/ADMIN/MEMBER；已确认值
 
   status       VARCHAR(24)               否             否 无         邀请/生效/禁用状态；枚举
                                                                       PENDING
+
+  invited_by   CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                否             是 NULL       邀请人 User FK（fk_tm_invited_by）；V4 新增
+
+  invitation_token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin                否             是 NULL       一次性邀请令牌 SHA-256 十六进制，激活后清空；V4 新增
+
+  invitation_expires_at DATETIME(3)               否             是 NULL       邀请 7 日失效（baseline 域 2）；V4 新增
 
   joined_at    DATETIME(3)               否             是 NULL       正式生效时间；推导建议
 
@@ -160,22 +175,22 @@ PENDING。敏感值不写日志。索引另列在第 6 节。
   ------------------------------------------------------------------------------------------------------------
   字段                          MySQL 类型建议              PK           NULL 默认       用途 / 状态
   ----------------------------- --------------- -------------- -------------- ---------- ---------------------
-  id                            BINARY(16)                  是             否 无         KB ID；推导建议
+  id                            CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                  是             否 无         KB ID；推导建议
 
-  tenant_id                     BINARY(16)                  否             否 无         租户归属；已确认
+  tenant_id                     CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                  否             否 无         租户归属；已确认
 
   name                          VARCHAR(160)                否             否 无         KB 名称；推导建议
 
   description                   VARCHAR(1000)               否             是 NULL       描述；推导建议
 
-  active_embedding_profile_id   BINARY(16)                  否             是 NULL       当前 Profile；ADR-007
+  active_embedding_profile_id   CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                  否             是 NULL       当前 Profile；ADR-007
                                                                                          语义已确认；Profile
                                                                                          归属范围候选见复合 FK
 
   status                        VARCHAR(24)                 否             否 无         KB 生命周期；枚举
                                                                                          PENDING
 
-  created_by                    BINARY(16)                  否             否 无         创建用户；推导建议
+  created_by                    CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                  否             否 无         创建用户；推导建议
 
   created_at                    DATETIME(3)                 否             否 无         建立时间；推导建议
 
@@ -201,19 +216,19 @@ FK/约束或服务层校验，最终方案 PENDING。
   字段                MySQL                     PK           NULL 默认       用途 / 状态
                       类型建议                                               
   ------------------- ------------- -------------- -------------- ---------- ------------------------------------------
-  id                  BINARY(16)                是             否 无         授权行 ID；推导建议
+  id                  CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                是             否 无         授权行 ID；推导建议
 
-  tenant_id           BINARY(16)                否             否 无         创建后不可独立修改；已确认，复合租户约束
+  tenant_id           CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                否             否 无         创建后不可独立修改；已确认，复合租户约束
 
-  knowledge_base_id   BINARY(16)                否             否 无         KB FK；已确认关系
+  knowledge_base_id   CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                否             否 无         KB FK；已确认关系
 
-  user_id             BINARY(16)                否             否 无         TenantMember 用户；已确认关系
+  user_id             CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                否             否 无         TenantMember 用户；已确认关系
 
   role                VARCHAR(32)               否             否 无         KB 内授权角色；值/矩阵 PENDING
 
   status              VARCHAR(24)               否             否 无         授权状态；枚举 PENDING
 
-  created_by          BINARY(16)                否             否 无         授权操作者；推导建议
+  created_by          CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                否             否 无         授权操作者；推导建议
 
   created_at          DATETIME(3)               否             否 无         创建时间；推导建议
 
@@ -233,9 +248,9 @@ ACTIVE，实时权限必须服务层校验。
   ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
   字段                  MySQL 类型建议             PK           NULL 默认       用途 / 状态
   --------------------- -------------- -------------- -------------- ---------- ------------------------------------------------------------------------------------------------------
-  id                    BINARY(16)                 是             否 无         物理对象逻辑 ID；推导建议
+  id                    CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 是             否 无         物理对象逻辑 ID；推导建议
 
-  tenant_id             BINARY(16)                 否             否 无         去重与隔离范围；已确认概念
+  tenant_id             CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         去重与隔离范围；已确认概念
 
   storage_key           VARCHAR(512)               否             否 无         opaque key，非公开路径；本轮推荐待确认
 
@@ -273,19 +288,19 @@ PENDING。原文件名归 Document/Version，不纳入此表。
   -------------------------------------------------------------------------------------------------------------------------------------
   字段                MySQL 类型建议             PK           NULL 默认       用途 / 状态
   ------------------- -------------- -------------- -------------- ---------- ---------------------------------------------------------
-  id                  BINARY(16)                 是             否 无         文档 ID；推导建议
+  id                  CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 是             否 无         文档 ID；推导建议
 
-  tenant_id           BINARY(16)                 否             否 无         冗余租户边界；推导建议
+  tenant_id           CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         冗余租户边界；推导建议
 
-  knowledge_base_id   BINARY(16)                 否             否 无         所属 KB；已确认关系
+  knowledge_base_id   CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         所属 KB；已确认关系
 
   display_name        VARCHAR(255)               否             否 无         业务展示名；推导建议
 
   status              VARCHAR(24)                否             否 无         业务资源生命周期；枚举 PENDING
 
-  active_version_id   BINARY(16)                 否             是 NULL       当前通过验证并可检索版本；推导建议
+  active_version_id   CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             是 NULL       当前通过验证并可检索版本；推导建议
 
-  created_by          BINARY(16)                 否             否 无         创建者；推导建议
+  created_by          CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         创建者；推导建议
 
   created_at          DATETIME(3)                否             否 无         建立时间；推导建议
 
@@ -309,15 +324,15 @@ READY/校验通过，再原子切换。检索前服务端还须检查 Document �
   ----------------------------------------------------------------------------------------------------------------------
   字段                MySQL 类型建议              PK           NULL 默认       用途 / 状态
   ------------------- --------------- -------------- -------------- ---------- -----------------------------------------
-  id                  BINARY(16)                  是             否 无         版本 ID；推导建议
+  id                  CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                  是             否 无         版本 ID；推导建议
 
-  document_id         BINARY(16)                  否             否 无         所属 Document；已确认
+  document_id         CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                  否             否 无         所属 Document；已确认
 
   version_no          INT UNSIGNED                否             否 无         文档内递增版本；推导建议
 
-  tenant_id           BINARY(16)                  否             否 无         创建时固定冗余租户；已确认
+  tenant_id           CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                  否             否 无         创建时固定冗余租户；已确认
 
-  source_file_id      BINARY(16)                  否             否 无         来源 FileObject；已确认关系
+  source_file_id      CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                  否             否 无         来源 FileObject；已确认关系
 
   source_sha256       BINARY(32)                  否             否 无         内容校验快照；推导建议
 
@@ -335,7 +350,7 @@ READY/校验通过，再原子切换。检索前服务端还须检查 Document �
 
   error_message       VARCHAR(1000)               否             是 NULL       脱敏摘要；是否由 Task 独占 PENDING
 
-  created_by          BINARY(16)                  否             否 无         发起用户；推导建议
+  created_by          CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                  否             否 无         发起用户；推导建议
 
   created_at          DATETIME(3)                 否             否 无         版本创建时间；推导建议
 
@@ -356,13 +371,13 @@ Document；旧版清理由异步流程处理。
   -----------------------------------------------------------------------------------------------------------------
   字段               MySQL 类型建议              PK           NULL 默认       用途 / 状态
   ------------------ --------------- -------------- -------------- ---------- -------------------------------------
-  id                 BINARY(16)                  是             否 无         Task ID；推导建议
+  id                 CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                  是             否 无         Task ID；推导建议
 
-  tenant_id          BINARY(16)                  否             否 无         调度/隔离作用域；已确认概念
+  tenant_id          CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                  否             否 无         调度/隔离作用域；已确认概念
 
   resource_type      VARCHAR(32)                 否             否 无         目标类型；多态引用，枚举 PENDING
 
-  resource_id        BINARY(16)                  否             否 无         目标 ID；无普通 FK，PENDING
+  resource_id        CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                  否             否 无         目标 ID；无普通 FK，PENDING
 
   task_type          VARCHAR(32)                 否             否 无         parse/index/delete/migration
                                                                               等；具体分类 PENDING
@@ -393,7 +408,7 @@ Document；旧版清理由异步流程处理。
 
   error_message      VARCHAR(1000)               否             是 NULL       脱敏错误摘要；禁止敏感信息，PENDING
 
-  created_by         BINARY(16)                  否             是 NULL       用户触发者/系统任务；推导建议
+  created_by         CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                  否             是 NULL       用户触发者/系统任务；推导建议
 
   created_at         DATETIME(3)                 否             否 无         入队时间；推导建议
 
@@ -415,12 +430,12 @@ PENDING，不在 17 实体基线加入。claim
   --------------------------------------------------------------------------------------------------------------------------
   字段              MySQL 类型建议             PK           NULL 默认       用途 / 状态
   ----------------- -------------- -------------- -------------- ---------- ------------------------------------------------
-  id                BINARY(16)                 是             否 无         Profile ID；推导建议
+  id                CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 是             否 无         Profile ID；推导建议
 
   scope             VARCHAR(16)                否             否 无         SYSTEM / TENANT；归属范围已确认，具体编码
                                                                             PENDING
 
-  owner_tenant_id   BINARY(16)                 否             是 NULL       SYSTEM 时 NULL，TENANT 时 NOT
+  owner_tenant_id   CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             是 NULL       SYSTEM 时 NULL，TENANT 时 NOT
                                                                             NULL；归属约束已确认
 
   provider          VARCHAR(64)                否             否 无         模型提供方；推导建议
@@ -462,10 +477,10 @@ SYSTEM 创建已确认。Profile 配置不可变；密钥不明文存储已确�
   字段                  MySQL                     PK           NULL 默认       用途 / 状态
                         类型建议                                               
   --------------------- ------------- -------------- -------------- ---------- --------------------------------
-  id                    BINARY(16)                是             否 无         稳定 Chunk ID，也是派生 Qdrant
+  id                    CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                是             否 无         稳定 Chunk ID，也是派生 Qdrant
                                                                                Point UUID；已确认映射语义
 
-  document_version_id   BINARY(16)                否             否 无         所属版本；已确认关系
+  document_version_id   CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                否             否 无         所属版本；已确认关系
 
   chunk_index           INT UNSIGNED              否             否 无         版本内顺序；推导建议
 
@@ -492,10 +507,10 @@ SYSTEM 创建已确认。Profile 配置不可变；密钥不明文存储已确�
   字段                   MySQL                     PK           NULL 默认       用途 / 状态
                          类型建议                                               
   ---------------------- ------------- -------------- -------------- ---------- ----------------------------------------
-  chunk_id               BINARY(16)              是\*             否 无         Chunk 身份及 Point ID 来源；联合 PK
+  chunk_id               CHAR(36) CHARACTER SET ascii COLLATE ascii_bin              是\*             否 无         Chunk 身份及 Point ID 来源；联合 PK
                                                                                 已确认
 
-  embedding_profile_id   BINARY(16)              是\*             否 无         Profile/Collection；联合 PK 已确认
+  embedding_profile_id   CHAR(36) CHARACTER SET ascii COLLATE ascii_bin              是\*             否 无         Profile/Collection；联合 PK 已确认
 
   index_status           VARCHAR(24)               否             否 无         映射当前索引状态；状态职责已确认，枚举
                                                                                 PENDING
@@ -519,13 +534,13 @@ SYSTEM 创建已确认。Profile 配置不可变；密钥不明文存储已确�
   ----------------------------------------------------------------------------------------------------------------
   字段                MySQL 类型建议             PK           NULL 默认       用途 / 状态
   ------------------- -------------- -------------- -------------- ---------- ------------------------------------
-  id                  BINARY(16)                 是             否 无         会话 ID；推导建议
+  id                  CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 是             否 无         会话 ID；推导建议
 
-  tenant_id           BINARY(16)                 否             否 无         授权/隔离范围；已确认绑定
+  tenant_id           CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         授权/隔离范围；已确认绑定
 
-  user_id             BINARY(16)                 否             否 无         所有者；已确认绑定
+  user_id             CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         所有者；已确认绑定
 
-  knowledge_base_id   BINARY(16)                 否             否 无         检索范围；已确认绑定
+  knowledge_base_id   CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         检索范围；已确认绑定
 
   title               VARCHAR(255)               否             是 NULL       展示标题；推导建议
 
@@ -547,9 +562,9 @@ SYSTEM 创建已确认。Profile 配置不可变；密钥不明文存储已确�
   -------------------------------------------------------------------------------------------------------------
   字段           MySQL 类型建议             PK           NULL 默认       用途 / 状态
   -------------- -------------- -------------- -------------- ---------- --------------------------------------
-  id             BINARY(16)                 是             否 无         消息 ID；推导建议
+  id             CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 是             否 无         消息 ID；推导建议
 
-  session_id     BINARY(16)                 否             否 无         所属会话；已确认关系
+  session_id     CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         所属会话；已确认关系
 
   sequence_no    BIGINT                     否             否 无         会话内顺序；推导建议
                  UNSIGNED                                                
@@ -583,21 +598,21 @@ message_start/delta/citation/done/error 是事件协议，不意味着每个 del
   -----------------------------------------------------------------------------------------------------------------
   字段                      MySQL 类型建议             PK           NULL 默认       用途 / 状态
   ------------------------- -------------- -------------- -------------- ---------- -------------------------------
-  id                        BINARY(16)                 是             否 无         引用 ID；推导建议
+  id                        CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 是             否 无         引用 ID；推导建议
 
-  message_id                BINARY(16)                 否             否 无         来源回答消息；已确认关系
+  message_id                CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         来源回答消息；已确认关系
 
   rank                      SMALLINT                   否             否 无         回答内排序；推导建议
                             UNSIGNED                                                
 
-  tenant_id                 BINARY(16)                 否             否 无         授权/一致性边界候选；是否冗余
+  tenant_id                 CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         授权/一致性边界候选；是否冗余
                                                                                     PENDING
 
-  document_id               BINARY(16)                 否             否 无         来源 Document；已确认
+  document_id               CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         来源 Document；已确认
 
-  document_version_id       BINARY(16)                 否             否 无         精确版本；已确认
+  document_version_id       CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         精确版本；已确认
 
-  chunk_id                  BINARY(16)                 否             否 无         精确 Chunk；已确认
+  chunk_id                  CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         精确 Chunk；已确认
 
   document_title_snapshot   VARCHAR(255)               否             是 NULL       必要历史快照；需确认范围
 
@@ -621,17 +636,17 @@ message_start/delta/citation/done/error 是事件协议，不意味着每个 del
   字段            MySQL                     PK           NULL 默认       用途 / 状态
                   类型建议                                               
   --------------- ------------- -------------- -------------- ---------- -----------------------------------------------------
-  id              BINARY(16)                是             否 无         审计记录 ID；推导建议
+  id              CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                是             否 无         审计记录 ID；推导建议
 
-  tenant_id       BINARY(16)                否             是 NULL       租户上下文；系统级事件可空，具体 PENDING
+  tenant_id       CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                否             是 NULL       租户上下文；系统级事件可空，具体 PENDING
 
-  actor_user_id   BINARY(16)                否             是 NULL       操作者/系统执行者；推导建议
+  actor_user_id   CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                否             是 NULL       操作者/系统执行者；推导建议
 
   action          VARCHAR(64)               否             否 无         业务动作代码；字典 PENDING
 
   resource_type   VARCHAR(32)               否             是 NULL       目标类型；推导建议
 
-  resource_id     BINARY(16)                否             是 NULL       目标 ID；多态，无普通 FK
+  resource_id     CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                否             是 NULL       目标 ID；多态，无普通 FK
 
   trace_id        VARCHAR(64)               否             是 NULL       请求关联；推导建议
 
@@ -652,9 +667,9 @@ PENDING。索引 `(tenant_id,created_at)`、`(action,created_at)`
   字段           MySQL                     PK           NULL 默认       用途 / 状态
                  类型建议                                               
   -------------- ------------- -------------- -------------- ---------- -----------------------------
-  id             BINARY(16)                是             否 无         配额行 ID；推导建议
+  id             CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                是             否 无         配额行 ID；推导建议
 
-  tenant_id      BINARY(16)                否             否 无         所属租户；已确认
+  tenant_id      CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                否             否 无         所属租户；已确认
 
   quota_key      VARCHAR(64)               否             否 无         配额种类；项目字典 PENDING
 
@@ -675,6 +690,35 @@ PENDING。索引 `(tenant_id,created_at)`、`(action,created_at)`
 候选唯一 `(tenant_id,quota_key)`
 仅适用于每租户每配额类型单行；多窗口/多资源维度时键需扩展，当前
 PENDING。计量原子递增、超限并发控制、用量对账和豁免规则需按配额项目确定。
+
+### 4.18 AuthRefreshToken（V4 新增，AUTH-01 配套）
+
+  ---------------------------------------------------------------------------------------------
+  字段          MySQL 类型建议             PK           NULL 默认       用途 / 状态
+  ------------- -------------- -------------- -------------- ---------- ------------------------------
+  id            CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 是             否 无         令牌行 ID
+
+  user_id       CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         User FK（fk_art_user）
+
+  family_id     CHAR(36) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         设备族 ID；轮换在同一族内进行
+
+  token_hash    CHAR(64) CHARACTER SET ascii COLLATE ascii_bin                 否             否 无         opaque refresh 令牌的 SHA-256 十六进制；唯一 uq_art_token_hash；明文不落库
+
+  status        VARCHAR(24)                否             否 无         ACTIVE / REVOKED
+
+  expires_at    DATETIME(3)                否             否 无         30 天有效期（DR-03）
+
+  created_at    DATETIME(3)                否             否 无         签发时间
+
+  last_used_at  DATETIME(3)                否             是 NULL       最近一次成功使用
+
+  revoked_at    DATETIME(3)                否             是 NULL       撤销时间
+  ---------------------------------------------------------------------------------------------
+
+索引 `ix_art_user_status(user_id,status)`、`ix_art_family(family_id)`。
+轮换语义：refresh 时旧行置 REVOKED 并插入新行（同 family_id）；已 REVOKED
+的 token_hash 再次出现视为重用，撤销整个 family（NEW-AUTH-2
+TOKEN_REUSE）。改密/禁用撤销该用户全部 ACTIVE 行。
 
 ## 5. 关系、复合约束与租户隔离（统一基准）
 
@@ -946,8 +990,7 @@ storage_key、幂等 adapter、orphan
 
 ### P0：DDL 草案前/草案中必须明确的实现选择
 
-1.  目标 MySQL 版本、迁移工具、数据访问方式（MyBatis/JDBC/JPA）与 UUID
-    `BINARY(16)` 字节序。
+1.  目标 MySQL 版本、迁移工具、数据访问方式（MyBatis/JDBC/JPA）。UUID 存储类型由 ADR-014 确认。
 2.  User 登录标识唯一/大小写规则、账户/租户删除语义及成员重邀历史策略。
 3.  Document、DocumentVersion、ProcessingTask、EmbeddingProfile、ChunkVector、Chat
     等状态枚举及合法转移；FileObject
@@ -992,7 +1035,7 @@ storage_key、幂等 adapter、orphan
 -   DDL 需从本候选中只选定字段/约束，按依赖顺序建
     Tenant/User、关系、KB/Profile、文件/文档/版本、Chunk/Vector、任务、Chat/Citation、审计/配额；循环
     FK 需单独安排。
--   Java Entity/Mapper 需实现 UUID `BINARY(16)` 统一 codec、复合键
+-   Java Entity/Mapper 需实现 UUID `CHAR(36) CHARACTER SET ascii COLLATE ascii_bin` 统一 codec、复合键
     ChunkVector、tenant
     组合条件、状态条件更新和分页查询；当前技术栈未决定 ORM，不绑定 JPA
     注解方案。

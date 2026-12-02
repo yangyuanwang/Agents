@@ -46,12 +46,18 @@ const statsState = ref<'pending' | 'ready' | 'error'>('pending')
 const stats = ref<Record<string, number> | null>(null)
 
 async function runProbe() {
+  // 租户边界由服务端按 JWT Principal 决定（ADR-002/003），未选租户时请求必被 404 拒绝，提前拦截
+  if (!tenant.tenantId) {
+    probeResults.value = []
+    probedAt.value = ''
+    probe.error = '尚未选择租户：检索范围由服务端按登录态决定，请先在右上角选择一个已加入的租户'
+    return
+  }
   probe.running = true
   probe.error = ''
   try {
     probeResults.value = await searchVectors({
       query: probe.query,
-      tenantId: tenant.tenantId,
       topK: probe.topK
     })
     probedAt.value = formatClock(new Date())
@@ -137,10 +143,10 @@ onMounted(() => {
           <el-form-item label="topK（后端限制 1..100）">
             <el-input-number v-model="probe.topK" :min="1" :max="100" />
             <span class="app-muted" style="margin-left: 12px">
-              tenantId = <b class="app-mono">{{ tenant.tenantId }}</b>（在右上角切换）
+              租户 = <b class="app-mono">{{ tenant.tenantLabel }}</b>（来自登录态）
             </span>
           </el-form-item>
-          <el-button type="primary" :loading="probe.running" @click="runProbe">执行检索</el-button>
+          <el-button type="primary" :loading="probe.running" :disabled="!tenant.tenantId" @click="runProbe">执行检索</el-button>
           <span v-if="probedAt" class="app-muted" style="margin-left: 10px">最近执行 {{ probedAt }}</span>
         </el-form>
 
@@ -154,7 +160,7 @@ onMounted(() => {
         >
           <template #default>
             <div class="app-muted">
-              检索失败通常有两种情况：后端没启动，或 Qdrant / Embedding 服务不可用。
+              检索失败通常有三种情况：未选择租户（右上角切换租户后重试）、后端没启动，或 Qdrant / Embedding 服务不可用。
               这一项是真实调用结果，前端不会用假数据顶替。
             </div>
           </template>

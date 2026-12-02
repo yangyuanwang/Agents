@@ -15,8 +15,14 @@ import {
 } from '@/api/document'
 import { listKnowledgeBases } from '@/api/knowledge'
 import { searchVectors } from '@/api/vector'
-import { isUuid, useTenantStore } from '@/stores/tenant'
+import { useTenantStore } from '@/stores/tenant'
 import { formatDateTime, truncate } from '@/utils/format'
+import {
+  DOCUMENT_STATUS_LABELS,
+  INDEX_STATUS_LABELS,
+  statusLabel,
+  statusTagType
+} from '@/utils/status'
 import type { KnowledgeBase } from '@/types/domain'
 import type { VectorSearchResult } from '@/types/vector'
 
@@ -59,13 +65,13 @@ async function loadKnowledgeBases() {
   documentId.value = ''
   chunks.value = []
   chunkTotal.value = 0
-  if (!isUuid(tenant.tenantId)) {
-    catalogError.value = '本机开发租户未配置，请检查 frontend/.env.development.local。'
+  if (!tenant.tenantId) {
+    catalogError.value = '当前账号没有可用租户，请先加入租户。'
     return
   }
   try {
-    // tenantId 只是开发期的查询选择器，不代表服务端身份或授权。
-    const result = await listKnowledgeBases({ tenantId: tenant.tenantId })
+    // 租户范围由 JWT Principal 决定（AUTH-01/ACL-01），MEMBER 仅见显式授权的 KB。
+    const result = await listKnowledgeBases({})
     knowledgeBases.value = result.items
     knowledgeBaseId.value = knowledgeBases.value.some((item) => item.id === knowledgeBaseId.value)
       ? knowledgeBaseId.value
@@ -233,7 +239,6 @@ async function search() {
   try {
     results.value = await searchVectors({
       query: form.query.trim(),
-      tenantId: tenant.tenantId,
       topK: safeTopK.value
     })
     searched.value = true
@@ -269,13 +274,6 @@ function errorMessage(error: unknown) {
   return isApiError(error) ? error.message : error instanceof Error ? error.message : String(error)
 }
 
-function indexTagType(status: string) {
-  if (status === 'INDEXED') return 'success'
-  if (status === 'FAILED') return 'danger'
-  if (status === 'NONE') return 'info'
-  return 'warning'
-}
-
 onMounted(loadKnowledgeBases)
 </script>
 
@@ -301,7 +299,7 @@ onMounted(loadKnowledgeBases)
         </el-select>
         <el-button :loading="catalogLoading" @click="loadChunks">刷新</el-button>
         <span v-if="chunkMeta.versionNo" class="app-muted">
-          版本 v{{ chunkMeta.versionNo }} · {{ chunkMeta.versionStatus }}
+          版本 v{{ chunkMeta.versionNo }} · {{ statusLabel(DOCUMENT_STATUS_LABELS, chunkMeta.versionStatus) }}
         </span>
         <el-button v-if="notIndexedCount" text size="small" type="warning">
           {{ notIndexedCount }} 个切片未索引
@@ -337,7 +335,9 @@ onMounted(loadKnowledgeBases)
         </el-table-column>
         <el-table-column label="索引状态" width="120">
           <template #default="{ row }">
-            <el-tag :type="indexTagType(row.indexStatus)" size="small" effect="plain">{{ row.indexStatus }}</el-tag>
+            <el-tag :type="statusTagType(row.indexStatus)" size="small" effect="plain">
+              {{ statusLabel(INDEX_STATUS_LABELS, row.indexStatus) }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="创建时间" width="170">
