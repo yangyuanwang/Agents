@@ -33,10 +33,11 @@ export class ApiError extends Error {
   readonly detail?: string
   /** 后端业务错误码（INVALID_CREDENTIALS 等），envelope 接口返回。 */
   readonly code?: string
+  readonly traceId?: string
 
   constructor(
     message: string,
-    options: { status?: number; pending?: boolean; detail?: string; code?: string } = {}
+    options: { status?: number; pending?: boolean; detail?: string; code?: string; traceId?: string } = {}
   ) {
     super(message)
     this.name = 'ApiError'
@@ -44,6 +45,7 @@ export class ApiError extends Error {
     this.pending = options.pending ?? false
     this.detail = options.detail
     this.code = options.code
+    this.traceId = options.traceId
   }
 }
 
@@ -67,9 +69,7 @@ function toApiError(error: unknown): ApiError {
 
   if (error instanceof AxiosError) {
     const status = error.response?.status
-    const payload = (error.response?.data ?? undefined) as
-      | (ErrorPayload & { code?: string; message?: string })
-      | undefined
+    const payload = (error.response?.data ?? undefined) as ErrorPayload | undefined
     const pending = status !== undefined && PENDING_STATUS.includes(status)
 
     if (status === undefined) {
@@ -83,7 +83,8 @@ function toApiError(error: unknown): ApiError {
     return new ApiError(payload?.message || payload?.error || error.message || '请求失败', {
       status,
       pending,
-      code: payload?.code
+      code: payload?.code,
+      traceId: payload?.traceId
     })
   }
 

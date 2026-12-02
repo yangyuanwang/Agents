@@ -34,7 +34,9 @@ const menuEntries = computed<MenuEntry[]>(() => {
   const root = router.options.routes.find((item) => item.path === '/') as RouteRecordRaw | undefined
   const children = root?.children ?? []
   return children
-    .filter((child) => Boolean(child.meta) && child.meta?.hidden !== true)
+    .filter((child) => Boolean(child.meta)
+      && child.meta?.hidden !== true
+      && (child.meta?.systemAdminOnly !== true || auth.user?.systemAdmin === true))
     .map((child) => ({
       path: `/${String(child.path).replace(/^\//, '')}`,
       title: String(child.meta?.title ?? child.path),

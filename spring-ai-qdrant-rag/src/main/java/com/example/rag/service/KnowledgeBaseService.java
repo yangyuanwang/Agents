@@ -28,12 +28,14 @@ public class KnowledgeBaseService {
     private final KnowledgeBaseMapper mapper;
     private final KnowledgeBaseMemberMapper memberMapper;
     private final AccessControlService access;
+    private final AuditLogService auditLog;
 
     public KnowledgeBaseService(KnowledgeBaseMapper mapper, KnowledgeBaseMemberMapper memberMapper,
-                                AccessControlService access) {
+                                AccessControlService access, AuditLogService auditLog) {
         this.mapper = mapper;
         this.memberMapper = memberMapper;
         this.access = access;
+        this.auditLog = auditLog;
     }
 
     @Transactional
@@ -55,6 +57,8 @@ public class KnowledgeBaseService {
         member.setCreatedAt(now);
         member.setUpdatedAt(now);
         memberMapper.insert(member);
+        auditLog.record(userId, tenantId, "KB_CREATED", "KNOWLEDGE_BASE", e.getId(),
+                java.util.Map.of("creatorRole", AccessControlService.KB_ADMIN));
         return response(e);
     }
     @Transactional(readOnly=true)
@@ -91,7 +95,9 @@ public class KnowledgeBaseService {
     public KnowledgeBaseResponse update(UUID userId, UUID tenantId, UUID id, KnowledgeBaseUpdateRequest req) {
         access.requireKnowledgeBaseAccess(userId, tenantId, id, AccessControlService.KB_ADMIN);
         KnowledgeBaseEntity e=require(id); e.setName(req.name());e.setDescription(req.description());e.setUpdatedAt(LocalDateTime.now());
-        mapper.updateById(e);return response(e);
+        mapper.updateById(e);
+        auditLog.record(userId, tenantId, "KB_UPDATED", "KNOWLEDGE_BASE", id, java.util.Map.of());
+        return response(e);
     }
     @Transactional
     public void delete(UUID userId, UUID tenantId, UUID id) {
@@ -99,7 +105,8 @@ public class KnowledgeBaseService {
         require(id); LocalDateTime now=LocalDateTime.now();
         mapper.update(null,new LambdaUpdateWrapper<KnowledgeBaseEntity>().eq(KnowledgeBaseEntity::getId,id)
                 .set(KnowledgeBaseEntity::getIsDeleted,1).set(KnowledgeBaseEntity::getDeletedAt,now)
-                .set(KnowledgeBaseEntity::getUpdatedAt,now)); }
+                .set(KnowledgeBaseEntity::getUpdatedAt,now));
+        auditLog.record(userId, tenantId, "KB_DELETED", "KNOWLEDGE_BASE", id, java.util.Map.of()); }
     private KnowledgeBaseEntity require(UUID id) { KnowledgeBaseEntity e=mapper.selectById(id);if(e==null)throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Knowledge base not found");return e; }
     private KnowledgeBaseResponse response(KnowledgeBaseEntity e) { return new KnowledgeBaseResponse(e.getId(),e.getTenantId(),e.getName(),e.getDescription(),e.getStatus(),e.getCreatedBy(),e.getCreatedAt(),e.getUpdatedAt()); }
 }

@@ -5,9 +5,7 @@
 #   1. 修正无效键：原来写的 spring.ai.embedding.model / spring.ai.chat.model 不是
 #      Spring AI 1.x 的属性名，模型选择键是 spring.ai.model.embedding / spring.ai.model.chat
 #      （取值 ollama|openai|none，见官方 Ollama 文档）。旧键会被静默忽略，看起来"配了"其实没生效。
-#   2. 新增 management.endpoint.health.show-details: always。默认 never 时，
-#      GET /actuator/health 匿名只返回 {"status":"UP"}，前端的 health.components（db/ping/vectorStore）
-#      会一直是空 —— 这是前端 Dashboard「后端与数据链路」面板能不能出数据的开关。
+#   2. S1-03 将健康组件明细限制为授权 SYSTEM_ADMIN；匿名探针只看到总体状态，避免泄漏组件配置。
 #   3. 新增 management.info.env.enabled + info.* 自定义键，让 GET /actuator/info 不再返回 {}。
 #   4. 新增 spring.profiles.active 默认值。没有这一行，下面 ollama / openai 两段 profile 配置不会生效。
 #   5. multipart 上限与前端「文档管理」页 20MB 拦截对齐（POST /api/files/upload 已实现并读取该值）。
@@ -84,8 +82,10 @@ spring:
       max-request-size: ${MULTIPART_MAX_REQUEST_SIZE:25MB}
   flyway:
     enabled: true
-    baseline-on-migrate: true
-    baseline-version: 1
+    # Never auto-baseline an unknown non-empty schema. Existing V4 schemas without
+    # history require an explicit, reviewed baseline at V4 before application startup.
+    baseline-on-migrate: false
+    baseline-version: 4
     validate-on-migrate: true
     clean-disabled: true
   ai:
@@ -164,8 +164,9 @@ management:
         include: health,info
   endpoint:
     health:
-      # 关键：不写 always，前端 Dashboard 读不到 health.components，只能看到一个 UP。
-      show-details: always
+      # 探针匿名只看到总状态；组件明细仅供 SYSTEM_ADMIN 排障。
+      show-details: when-authorized
+      roles: SYSTEM_ADMIN
       show-groups: true
   info:
     env:
@@ -243,8 +244,8 @@ spring:
 # 认证与授权（AUTH-01/TEN-01/ACL-01，V1.0 P0 已实现）：
 #   除 /api/auth/login|refresh|logout 与 /actuator/health 外，所有 /api/** 都要求 Bearer JWT；
 #   tenantId/userId 不再接受请求参数或 body 输入，一律从 JWT Principal（sub=uid, tid=活动租户）解析。
-#   新增接口（auth/tenants/admin/kb-members）成功响应统一 envelope {code,message,data,traceId}（ADR-010），
-#   错误为 {timestamp,code,message,traceId}；既有业务接口保持 DTO 直连与 {timestamp,error} 错误体不变。
+#   成功响应按端点混用 ApiResponse envelope 与直接 DTO；错误统一为
+#   {timestamp,code,message,traceId,error}，error 仅为旧客户端兼容别名。
 #
 # 已实现，前端已真实接入：
 #   /api/auth/*（login/refresh/logout/me/change-password）、/api/tenants（members/owner-transfer/switch）、
@@ -254,7 +255,7 @@ spring:
 #                                租户范围由 JWT Principal 决定，VectorService 拼 filterExpression "tenantId == '...'"，
 #                                再由 RetrievalGate 以 MySQL 为准丢弃切片缺失/索引未就绪/版本不可用/已删除的切片点；
 #                                DR-12：只检索活动版本，从未激活版本的文档返回零结果（NOT_ACTIVE_VERSION）
-#   GET  /actuator/health     -> 需要 show-details: always 才带 components
+#   GET  /actuator/health     -> 匿名仅见总状态；SYSTEM_ADMIN 才能读取 components 详情
 #   GET  /actuator/info       -> 需要 management.info.env.enabled
 #   /api/knowledge-bases（CRUD + 成员授权）、/api/files/upload、/api/files/{id}、
 #   /api/documents（CRUD + 分页 + 授权）、/api/documents/{id}/versions（list/detail/create）、
@@ -270,9 +271,9 @@ spring:
 # 仍为 pending（前端 registry.ts 已如实标记）：
 #   DELETE /api/conversations/{id}、/api/evaluations、/api/dashboard/stats
 #
-# 错误体格式已由 common/ApiExceptionHandler 固定，前端按它解析：
-#   旧接口：400 -> {timestamp, error:"请求参数校验失败"}；500 -> {timestamp, error:"服务处理失败", message}
-#   新接口（envelope）：401 -> {timestamp,code:"UNAUTHENTICATED",message,traceId}；
-#             业务码见 common/ErrorCode（INVALID_CREDENTIALS/TOKEN_REUSE/SLUG_EXISTS/OWNER_INVARIANT 等）
+# 错误体格式由 common/ApiExceptionHandler 固定，安全filter也提供一致字段，前端按它解析：
+#   参数错误 -> {timestamp,code:"INVALID_REQUEST",message,traceId,error}
+#   未认证 -> {timestamp,code:"UNAUTHENTICATED",message,traceId}
+#   业务错误码见 common/ErrorCode；error 是兼容别名，不代表字段分代。
 #   未实现路径 -> 404，前端识别为「待开发」而不是加载失败
 # =============================================================================

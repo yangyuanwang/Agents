@@ -2,10 +2,11 @@
 
 ## 当前状态
 
-- 当前阶段：本机开发 MySQL 17 张业务表已部署，Flyway 当前版本为 V3；UUID 列已转换为可读 `CHAR(36)`。
-- 基准结构：[`schema-mysql.sql`](schema-mysql.sql)；部署记录：[`schema-deployment-report.md`](schema-deployment-report.md)。
+- 当前基准：V4 结构快照包含 18 张业务表；迁移源码为 V2 SQL、V3 Java、V4 SQL。schema 快照用于新库导入，不是可重复执行的 Flyway migration。
+- 初始化/升级步骤见 [`flyway-bootstrap.md`](flyway-bootstrap.md)；历史 V3 部署记录见 [`schema-deployment-report.md`](schema-deployment-report.md)。
+- 基准结构：[`schema-mysql.sql`](schema-mysql.sql)；静态核验：[`database-current-state-audit.md`](database-current-state-audit.md)。
 - UUID 存储决策：[`../decisions/ADR-014-uuid-char-storage.md`](../decisions/ADR-014-uuid-char-storage.md)。
-- Flyway V3 保留了现有 UUID 值并重建相关索引和外键；当前开发库已通过元数据及 HTTP 查询核对。
+- Flyway V3 保留现有 UUID 值并重建相关索引和外键；历史部署报告记录了 V3 实施结果。当前运行环境的实际 `flyway_schema_history` 仍需按目标环境只读核验。
 - V4（AUTH-01/TEN-01/ACL-01 配套）：`user` 增加账号安全列（force_password_change/failed_login_count/locked_until/system_role）、`tenant` 增加 `slug` 唯一键、`tenant_member` 增加邀请列（invited_by/invitation_token_hash/invitation_expires_at）、新增 `auth_refresh_token` 表（refresh 令牌仅存 SHA-256 哈希）。基准 SQL 已同步。
 ## 权威文档（只保留三个主文档）
 

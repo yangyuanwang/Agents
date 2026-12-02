@@ -22,7 +22,7 @@
 - Qdrant 由 Docker Compose 提供，HTTP 6333、gRPC 6334，命名卷持久化。
 - MySQL `rag` 已由 Flyway 建立业务表，并通过 MyBatis-Plus Mapper 接入；结构以 `database/` 文档和迁移为准。
 - Chat 已实现会话创建/列表/详情、消息与 citation 持久化、真实 RAG 检索和 `message_start/delta/citation/done/error` SSE。侧栏历史仍为 localStorage，服务端会话删除及部分 ADR-008 PENDING 规则未实现。
-- 登录认证/授权是 Accepted 目标架构但当前代码未实现；请求中的 tenantId/userId 是开发期上下文，不能当作可信身份或生产级租户隔离。评估、用户/租户管理仍待开发。
+- 登录、refresh/logout、用户/租户管理和后端授权已实现并由 S1-02/S1-03 隔离测试覆盖；普通租户API的tenant上下文来自JWT并逐请求检查租户/成员/资源范围，SYSTEM_ADMIN不默认读取租户内容。S1-03路线图和接口追踪记录逐端点权限矩阵。Q-01多租户Refresh会话范围与Q-02/03/04精确细节仍待确认；评估、配额及其他阶段能力仍按路线图规划。
 
 ## 维护原则
 

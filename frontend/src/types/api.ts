@@ -9,6 +9,8 @@ export type ApiMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'
 /** 后端 ApiExceptionHandler 返回的错误结构。 */
 export interface ErrorPayload {
   timestamp?: string
+  code?: string
+  traceId?: string
   error?: string
   message?: string
 }

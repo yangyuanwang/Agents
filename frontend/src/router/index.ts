@@ -59,7 +59,7 @@ const routes: RouteRecordRaw[] = [
         path: 'system/users',
         name: 'users',
         component: () => import('@/views/system/UserView.vue'),
-        meta: { title: '用户管理', icon: 'User', group: '系统', status: 'available' }
+        meta: { title: '用户管理', icon: 'User', group: '系统', status: 'available', systemAdminOnly: true }
       },
       {
         path: 'system/tenants',
@@ -100,6 +100,9 @@ router.beforeEach(async (to) => {
   }
   if (auth.forcePasswordChange && to.name !== 'login') {
     return { name: 'login', query: { returnTo: to.fullPath, changePassword: '1' } }
+  }
+  if (to.matched.some((record) => record.meta.systemAdminOnly === true) && !auth.user?.systemAdmin) {
+    return { name: 'dashboard' }
   }
   return true
 })

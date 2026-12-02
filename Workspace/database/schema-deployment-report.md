@@ -1,5 +1,7 @@
 # MySQL Schema 部署验证报告
 
+> 历史记录：本文描述早期 17 表 / Flyway V3 阶段的本机部署，不代表当前 V4 schema/history。当前结构以 18 表 V4 快照为准；新库初始化和 V4 既有库接入步骤见 [flyway-bootstrap.md](flyway-bootstrap.md)。本文件中的执行记录保留作历史，不据此推断任一当前环境的 Flyway 历史。
+
 ## 目标与执行环境
 
 - 目标：本机开发 MySQL `127.0.0.1:3306`，schema `rag`。

@@ -11,26 +11,25 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
     /**
-     * 业务异常（AUTH/TEN/ACL 等新增接口）→ {timestamp, code, message, traceId} 错误 envelope（ADR-010）。
-     * 既有接口的 {timestamp, error} 格式保持不变。
+     * 所有错误统一提供 timestamp/code/message/traceId；error 作为旧前端的兼容别名保留。
+     * 成功响应保持各 Controller 的既有 DTO 契约，不在本处理器内重包。
      */
     @ExceptionHandler(BusinessException.class)
     ResponseEntity<?> business(BusinessException ex) {
-        return ResponseEntity.status(ex.getErrorCode().httpStatus()).body(Map.of(
-                "timestamp", Instant.now(),
-                "code", ex.getErrorCode().code(),
-                "message", ex.getMessage() == null ? ex.getErrorCode().code() : ex.getMessage(),
-                "traceId", TraceIdFilter.currentTraceId() == null ? "" : TraceIdFilter.currentTraceId()));
+        String message = ex.getMessage() == null ? ex.getErrorCode().code() : ex.getMessage();
+        return ResponseEntity.status(ex.getErrorCode().httpStatus())
+                .body(errorBody(ex.getErrorCode().code(), message));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     ResponseEntity<?> invalid(MethodArgumentNotValidException ex) {
-        return ResponseEntity.badRequest().body(Map.of("timestamp", Instant.now(), "error", "请求参数校验失败"));
+        return ResponseEntity.badRequest().body(errorBody("INVALID_REQUEST", "请求参数校验失败"));
     }
     /**
      * 未实现的路径必须保持 404：前端 registry.ts 用 404/405/415/501 识别「待开发」。
@@ -39,11 +38,13 @@ public class ApiExceptionHandler {
      */
     @ExceptionHandler(NoResourceFoundException.class)
     ResponseEntity<?> notFound(NoResourceFoundException ex) {
-        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("timestamp", Instant.now(), "error", "接口尚未实现"));
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody("NOT_FOUND", "接口尚未实现"));
     }
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<?> status(ResponseStatusException ex) {
-        return ResponseEntity.status(ex.getStatusCode()).body(Map.of("timestamp", Instant.now(), "error", ex.getReason() == null ? "请求失败" : ex.getReason()));
+        HttpStatus status = HttpStatus.resolve(ex.getStatusCode().value());
+        if (status == null) status = HttpStatus.INTERNAL_SERVER_ERROR;
+        return ResponseEntity.status(status).body(errorBody(codeFor(status), safeMessage(status)));
     }
     @ExceptionHandler({
             MethodArgumentTypeMismatchException.class,
@@ -53,7 +54,7 @@ public class ApiExceptionHandler {
             HttpMessageNotReadableException.class
     })
     ResponseEntity<?> invalidRequest(Exception ex) {
-        return ResponseEntity.badRequest().body(Map.of("timestamp", Instant.now(), "error", "请求参数校验失败"));
+        return ResponseEntity.badRequest().body(errorBody("INVALID_REQUEST", "请求参数校验失败"));
     }
     /**
      * SSE 客户端在生成过程中断开时，Tomcat 会以 IOException 触发一次异步错误分发。
@@ -68,6 +69,46 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     ResponseEntity<?> failure(Exception ex) {
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of("timestamp", Instant.now(), "error", "服务处理失败", "message", ex.getMessage() == null ? "未知错误" : ex.getMessage()));
+        // Never echo exception messages, SQL, file paths, or provider details to API clients.
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(errorBody("INTERNAL_ERROR", "服务处理失败"));
+    }
+
+    private Map<String, Object> errorBody(String code, String message) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("timestamp", Instant.now());
+        body.put("code", code);
+        body.put("message", message);
+        body.put("traceId", TraceIdFilter.currentTraceId() == null ? "" : TraceIdFilter.currentTraceId());
+        body.put("error", message); // 旧 API 客户端兼容别名；新客户端使用 code/message/traceId。
+        return body;
+    }
+
+    private String codeFor(HttpStatus status) {
+        return switch (status) {
+            case BAD_REQUEST -> "INVALID_REQUEST";
+            case UNAUTHORIZED -> "UNAUTHENTICATED";
+            case FORBIDDEN -> "ACCESS_DENIED";
+            case NOT_FOUND -> "NOT_FOUND";
+            case CONFLICT -> "CONFLICT";
+            case PAYLOAD_TOO_LARGE -> "PAYLOAD_TOO_LARGE";
+            case UNSUPPORTED_MEDIA_TYPE -> "UNSUPPORTED_MEDIA_TYPE";
+            case TOO_MANY_REQUESTS -> "RATE_LIMITED";
+            default -> status.is5xxServerError() ? "INTERNAL_ERROR" : "REQUEST_FAILED";
+        };
+    }
+
+    private String safeMessage(HttpStatus status) {
+        return switch (status) {
+            case BAD_REQUEST -> "请求参数或内容无效";
+            case UNAUTHORIZED -> "未认证或会话已失效";
+            case FORBIDDEN -> "无权访问该资源";
+            case NOT_FOUND -> "资源不存在或无权访问";
+            case CONFLICT -> "资源状态冲突";
+            case PAYLOAD_TOO_LARGE -> "请求内容超过限制";
+            case UNSUPPORTED_MEDIA_TYPE -> "不支持的请求内容类型";
+            case TOO_MANY_REQUESTS -> "请求过于频繁";
+            default -> status.is5xxServerError() ? "服务处理失败" : "请求无法处理";
+        };
     }
 }

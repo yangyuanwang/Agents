@@ -4,17 +4,30 @@ frontend/dist/
 frontend/.vite/
 frontend/.tmp/
 
-# Backend build output
+# Backend build output and generated test fixtures
 spring-ai-qdrant-rag/target/
+**/target/
 
-# IDE and OS files
-**/.idea/
-.DS_Store
-Thumbs.db
+# Runtime data and crash logs
+spring-ai-qdrant-rag/data/
+hs_err_pid*.log
+*.log
 
 # Local environment files may contain credentials
 .env
 .env.*
 !.env.example
-!frontend/.env.example
-!spring-ai-qdrant-rag/.env.example
+!**/.env.example
+
+# IDE and operating system files
+**/.idea/
+**/.vscode/*
+!**/.vscode/extensions.json
+.DS_Store
+Thumbs.db
+
+# Local tool state and temporary investigation artifacts
+.zcode/
+tmp-*/
+tmp-*.ps1
+start-codex.bat

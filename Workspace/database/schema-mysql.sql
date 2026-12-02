@@ -1,10 +1,13 @@
--- Initial schema for Agent/RAG local development database.
+-- V4 schema snapshot for provisioning a new Agent/RAG database.
+-- This is not a Flyway migration and must not be applied to an existing database.
+-- After importing this snapshot, explicitly create Flyway baseline version 4.
 -- Target MySQL 8.0.16+; tested against local MySQL 8.0.29.
--- Database `rag` is the target. No DROP statements are used.
+-- Database `rag` is the target. DDL statements are not repeatable; do not rerun on a populated schema.
 -- Charset/collation utf8mb4 / utf8mb4_0900_ai_ci; engine InnoDB.
 -- UUID CHAR(36) in canonical RFC 4122 text format.
 CREATE DATABASE IF NOT EXISTS `rag` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
-USE `rag`;-- MySQL DDL DRAFT — DESIGN ONLY. NEVER EXECUTED.
+USE `rag`;
+-- V4 target schema snapshot; this file is not a Flyway migration.
 -- Conditional target: MySQL 8.0.16+ InnoDB, utf8mb4 / utf8mb4_0900_ai_ci.
 -- This draft is intentionally blocked pending physical choices listed in ddl-validation-report.md.
 -- UUID values are CHAR(36) CHARACTER SET ascii COLLATE ascii_bin in canonical lowercase RFC 4122 format.
