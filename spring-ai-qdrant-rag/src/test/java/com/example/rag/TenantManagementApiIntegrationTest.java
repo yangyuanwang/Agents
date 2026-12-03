@@ -69,7 +69,7 @@ class TenantManagementApiIntegrationTest {
         if (isolatedDatabase == null) {
             try {
                 isolatedDatabase = TestDatabase.create("s1_03_tenant_");
-                isolatedDatabase.applyV4Snapshot();
+                isolatedDatabase.applyCurrentSnapshot();
                 isolatedDatabase.flyway().baseline();
             } catch (Exception e) {
                 throw new IllegalStateException("Could not prepare isolated S1-03 tenant schema", e);

@@ -48,7 +48,8 @@ public class ChunkMaintenanceService implements ProcessingTaskHandler {
     public List<String> taskTypes() {
         return List.of(ProcessingTaskService.TASK_INDEX_CHUNK,
                 ProcessingTaskService.TASK_DELETE_CHUNK_INDEX,
-                ProcessingTaskService.TASK_DELETE_DOCUMENT_INDEX);
+                ProcessingTaskService.TASK_DELETE_DOCUMENT_INDEX,
+                ProcessingTaskService.TASK_DELETE_VERSION_INDEX);
     }
 
     @Override
@@ -57,6 +58,7 @@ public class ChunkMaintenanceService implements ProcessingTaskHandler {
             case ProcessingTaskService.TASK_INDEX_CHUNK -> reindexChunk(task);
             case ProcessingTaskService.TASK_DELETE_CHUNK_INDEX -> deleteChunkIndex(task);
             case ProcessingTaskService.TASK_DELETE_DOCUMENT_INDEX -> deleteDocumentIndex(task);
+            case ProcessingTaskService.TASK_DELETE_VERSION_INDEX -> deleteVersionIndex(task);
             default -> log.warn("ChunkMaintenanceService 收到未知任务类型 {}", task.getTaskType());
         }
     }
@@ -71,7 +73,7 @@ public class ChunkMaintenanceService implements ProcessingTaskHandler {
         DocumentEntity document = version == null ? null : documents.selectById(version.getDocumentId());
         if (document == null || document.getDeletedAt() != null) {
             tasks.heartbeat(task, "CLEANUP");
-            indexing.deleteChunksCompletely(List.of(chunk.getId()));
+            indexing.deleteChunksCompletely(List.of(chunk.getId()), () -> tasks.heartbeat(task, "CLEANUP"));
             log.info("切片 {} 的文档已删除，改为移除索引", chunk.getId());
             return;
         }
@@ -79,13 +81,13 @@ public class ChunkMaintenanceService implements ProcessingTaskHandler {
         tasks.heartbeat(task, "EMBEDDING");
         ChunkIndexService.Indexable item =
                 new ChunkIndexService.Indexable(chunk.getId(), chunk.getChunkIndex(), chunk.getContent());
-        indexing.index(profile, version, document, List.of(item));
+        indexing.index(profile, version, document, List.of(item), () -> tasks.heartbeat(task, "EMBEDDING"));
         log.info("切片 {} 重新索引完成（版本 {}）", chunk.getId(), version.getId());
     }
 
     private void deleteChunkIndex(ProcessingTaskEntity task) {
         tasks.heartbeat(task, "CLEANUP");
-        ChunkIndexService.DeleteOutcome outcome = indexing.deleteChunksCompletely(List.of(task.getResourceId()));
+        ChunkIndexService.DeleteOutcome outcome = indexing.deleteChunksCompletely(List.of(task.getResourceId()), () -> tasks.heartbeat(task, "CLEANUP"));
         if (outcome.cleanupScheduled()) {
             throw new ProcessingException("VECTOR_DELETE_FAILED",
                     "Qdrant did not confirm deletion of chunk point " + task.getResourceId());
@@ -103,7 +105,7 @@ public class ChunkMaintenanceService implements ProcessingTaskHandler {
         tasks.heartbeat(task, "CLEANUP");
         List<UUID> ids = new ArrayList<>(rows.size());
         for (ChunkEntity row : rows) ids.add(row.getId());
-        ChunkIndexService.DeleteOutcome outcome = indexing.deleteChunksCompletely(ids);
+        ChunkIndexService.DeleteOutcome outcome = indexing.deleteChunksCompletely(ids, () -> tasks.heartbeat(task, "CLEANUP"));
         log.info("文档 {} 的 {} 个切片索引清理：移除 {}，删除文本行 {}，因引用保留 {}，待重试 {}",
                 task.getResourceId(), ids.size(), outcome.indexRemoved(), outcome.rowsDeleted(),
                 outcome.retainedForCitations(), outcome.cleanupScheduled());
@@ -111,5 +113,15 @@ public class ChunkMaintenanceService implements ProcessingTaskHandler {
             throw new ProcessingException("VECTOR_DELETE_FAILED",
                     "Qdrant deletion incomplete for document " + task.getResourceId());
         }
+    }
+
+    private void deleteVersionIndex(ProcessingTaskEntity task) {
+        List<ChunkEntity> rows = chunks.selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<ChunkEntity>()
+                .eq(ChunkEntity::getDocumentVersionId, task.getResourceId()));
+        if (rows.isEmpty()) return;
+        tasks.heartbeat(task, "CLEANUP");
+        List<UUID> ids = rows.stream().map(ChunkEntity::getId).toList();
+        ChunkIndexService.DeleteOutcome outcome = indexing.deleteChunksCompletely(ids, () -> tasks.heartbeat(task, "CLEANUP"));
+        if (outcome.cleanupScheduled()) throw new ProcessingException("VECTOR_DELETE_FAILED", "Vector cleanup incomplete for version " + task.getResourceId());
     }
 }

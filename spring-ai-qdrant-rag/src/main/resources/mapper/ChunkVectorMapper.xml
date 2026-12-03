@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.rag.persistence.mapper.ChunkVectorMapper">
+  <insert id="markPendingForTask">
+    INSERT INTO chunk_vector (chunk_id,embedding_profile_id,index_status,last_indexed_at,last_error_code,created_at,updated_at)
+    SELECT #{chunkId},#{profileId},'PENDING',NULL,NULL,#{now},#{now}
+    FROM processing_task task
+    WHERE task.id=#{taskId} AND task.status='RUNNING' AND task.lease_owner=#{owner} AND task.lease_expires_at&gt;#{now}
+    ON DUPLICATE KEY UPDATE
+      index_status=IF(EXISTS (SELECT 1 FROM processing_task task WHERE task.id=#{taskId} AND task.status='RUNNING' AND task.lease_owner=#{owner} AND task.lease_expires_at&gt;#{now}),'PENDING',index_status),
+      last_error_code=IF(EXISTS (SELECT 1 FROM processing_task task WHERE task.id=#{taskId} AND task.status='RUNNING' AND task.lease_owner=#{owner} AND task.lease_expires_at&gt;#{now}),NULL,last_error_code),
+      updated_at=IF(EXISTS (SELECT 1 FROM processing_task task WHERE task.id=#{taskId} AND task.status='RUNNING' AND task.lease_owner=#{owner} AND task.lease_expires_at&gt;#{now}),VALUES(updated_at),updated_at)
+  </insert>
+  <update id="updateStatusByChunkIdsForTask">
+    UPDATE chunk_vector cv
+    JOIN processing_task task ON task.id=#{taskId}
+      AND task.status='RUNNING' AND task.lease_owner=#{owner} AND task.lease_expires_at&gt;#{now}
+    SET cv.index_status=#{indexStatus},
+      cv.last_indexed_at=CASE WHEN #{indexStatus} IN ('INDEXED','DELETED') THEN #{lastIndexedAt} ELSE cv.last_indexed_at END,
+      cv.last_error_code=#{lastErrorCode},cv.updated_at=#{updatedAt}
+    WHERE cv.embedding_profile_id=#{profileId}
+      AND cv.chunk_id IN
+      <foreach item="id" collection="chunkIds" open="(" separator="," close=")">#{id}</foreach>
+  </update>
+</mapper>

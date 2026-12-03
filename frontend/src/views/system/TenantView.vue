@@ -19,6 +19,7 @@ import {
 import { isApiError } from '@/api/http'
 import { useAuthStore } from '@/stores/auth'
 import { ACCOUNT_STATUS_LABELS, MEMBERSHIP_STATUS_LABELS, statusLabel, statusTagType } from '@/utils/status'
+import { formatDateTime } from '@/utils/format'
 import type { AdminUserView, MemberView, Membership, TenantAdminView } from '@/types/domain'
 
 type LoadState = 'loading' | 'ready' | 'error'
@@ -29,12 +30,20 @@ const state = ref<LoadState>('loading')
 const tenants = ref<TenantAdminView[]>([])
 const detail = ref('')
 
-// SYSTEM_ADMIN 新建租户
+// SYSTEM_ADMIN 新建租户（弹窗）
+const createDialog = reactive({ visible: false })
 const form = reactive({ name: '', slug: '', ownerUserId: '' })
 const saving = ref(false)
 // 首个 OWNER 候选（ADR-017：必选，杜绝无主租户）
 const ownerCandidates = ref<AdminUserView[]>([])
 const ownerLoading = ref(false)
+
+function openCreate() {
+  form.name = ''
+  form.slug = ''
+  form.ownerUserId = ''
+  createDialog.visible = true
+}
 
 async function loadOwnerCandidates() {
   ownerLoading.value = true
@@ -48,16 +57,49 @@ async function loadOwnerCandidates() {
   }
 }
 
-// 成员管理（OWNER/ADMIN）
+// 成员管理：行内入口 + 右侧抽屉；仅对该租户的 ACTIVE OWNER/ADMIN 开放（后端 requireTenantRole(ADMIN)）
 const myMemberships = ref<Membership[]>([])
-const manageTenantId = ref(auth.activeTenantId || '')
+const membersDrawer = reactive({ visible: false, tenantId: '', tenantName: '' })
 const members = ref<MemberView[]>([])
 const membersLoading = ref(false)
+const membersError = ref('')
 const inviteForm = reactive({ email: '', role: 'MEMBER' })
 const inviting = ref(false)
-const lastInvitation = ref<{ email: string; token: string } | null>(null)
+const lastInvitation = ref<{ email: string; token: string; tenantId: string } | null>(null)
 
-const canManage = computed(() => ['OWNER', 'ADMIN'].includes(auth.activeMembership?.role ?? ''))
+/** 我可管理的租户 → 我的角色（OWNER/ADMIN）。 */
+const manageableRoles = computed(() => {
+  const map = new Map<string, string>()
+  for (const item of myMemberships.value) {
+    if (item.status === 'ACTIVE' && (item.role === 'OWNER' || item.role === 'ADMIN')) {
+      map.set(item.tenantId, item.role)
+    }
+  }
+  return map
+})
+
+const selectedRole = computed(() => manageableRoles.value.get(membersDrawer.tenantId) ?? '')
+const canManage = computed(() => selectedRole.value === 'OWNER' || selectedRole.value === 'ADMIN')
+const isOwner = computed(() => selectedRole.value === 'OWNER')
+
+/** 行内「成员」入口不可用时的原因；空串表示可点。用于 tooltip 和禁用态。 */
+function memberEntryHint(row: TenantAdminView): string {
+  if (!manageableRoles.value.has(row.id)) {
+    return '你不是该租户的 OWNER/ADMIN，无成员管理权'
+  }
+  if (row.status !== 'ACTIVE') {
+    return '租户已停用：启用后才能管理成员'
+  }
+  return ''
+}
+
+function openMembers(row: TenantAdminView) {
+  membersDrawer.tenantId = row.id
+  membersDrawer.tenantName = row.name
+  membersDrawer.visible = true
+  membersError.value = ''
+  void loadMembers()
+}
 
 async function load() {
   state.value = 'loading'
@@ -71,12 +113,6 @@ async function load() {
       myMemberships.value = []
     }
     state.value = 'ready'
-    if (!manageTenantId.value && myMemberships.value.length > 0) {
-      manageTenantId.value = myMemberships.value[0].tenantId
-    }
-    if (manageTenantId.value) {
-      await loadMembers()
-    }
   } catch (error) {
     state.value = 'error'
     detail.value = isApiError(error) ? error.message : String(error)
@@ -85,13 +121,19 @@ async function load() {
 }
 
 async function loadMembers() {
-  if (!manageTenantId.value) return
+  if (!membersDrawer.tenantId) return
   membersLoading.value = true
+  membersError.value = ''
   try {
-    members.value = await listMembers(manageTenantId.value)
+    members.value = await listMembers(membersDrawer.tenantId)
   } catch (error) {
     members.value = []
-    ElMessage.error(isApiError(error) ? error.message : String(error))
+    // 后端对非 ACTIVE 租户统一返回 404 NOT_FOUND（requireTenantRole），这里给出可操作的提示。
+    if (isApiError(error) && error.code === 'NOT_FOUND') {
+      membersError.value = '该租户已停用或已删除，成员管理不可用。请在租户列表中启用该租户后再试。'
+    } else {
+      membersError.value = isApiError(error) ? error.message : String(error)
+    }
   } finally {
     membersLoading.value = false
   }
@@ -119,9 +161,7 @@ async function submit() {
       ownerUserId: form.ownerUserId
     })
     ElMessage.success('租户已创建')
-    form.name = ''
-    form.slug = ''
-    form.ownerUserId = ''
+    createDialog.visible = false
     await load()
   } catch (error) {
     ElMessage.error(isApiError(error) ? error.message : String(error))
@@ -148,8 +188,11 @@ async function invite() {
   }
   inviting.value = true
   try {
-    const result = await inviteMember(manageTenantId.value, { email: inviteForm.email.trim(), role: inviteForm.role })
-    lastInvitation.value = { email: inviteForm.email.trim(), token: result.invitationToken }
+    const result = await inviteMember(membersDrawer.tenantId, {
+      email: inviteForm.email.trim(),
+      role: inviteForm.role
+    })
+    lastInvitation.value = { email: inviteForm.email.trim(), token: result.invitationToken, tenantId: membersDrawer.tenantId }
     ElMessage.success('邀请已创建（一次性令牌，7 日有效）')
     inviteForm.email = ''
     await loadMembers()
@@ -162,7 +205,7 @@ async function invite() {
 
 async function changeRole(row: MemberView, role: string) {
   try {
-    await updateMemberRole(manageTenantId.value, row.userId, role)
+    await updateMemberRole(membersDrawer.tenantId, row.userId, role)
     ElMessage.success('角色已更新')
     await loadMembers()
   } catch (error) {
@@ -177,7 +220,7 @@ async function revoke(row: MemberView) {
     return
   }
   try {
-    await removeMember(manageTenantId.value, row.userId)
+    await removeMember(membersDrawer.tenantId, row.userId)
     ElMessage.success('已移除')
     await loadMembers()
   } catch (error) {
@@ -196,7 +239,7 @@ async function transfer(row: MemberView) {
     return
   }
   try {
-    await transferOwnership(manageTenantId.value, row.userId)
+    await transferOwnership(membersDrawer.tenantId, row.userId)
     ElMessage.success('OWNER 已转让')
     await loadMembers()
     myMemberships.value = await listMyTenants()
@@ -215,7 +258,7 @@ onMounted(() => {
   <div class="app-page">
     <PageHeader
       title="租户与成员管理"
-      description="SYSTEM_ADMIN 管理租户元数据（POST /api/admin/tenants）；OWNER/ADMIN 管理成员邀请、角色与 OWNER 转让（NEW-TEN-1..3）。每租户恰一名 OWNER，最后 OWNER 不可移除。"
+      description="平台管理员维护租户元数据与启停；租户成员通过列表行内的「成员」入口管理（OWNER/ADMIN）。每租户恰一名 OWNER，最后一名 OWNER 不可移除。"
     >
       <template #actions>
         <el-button :loading="state === 'loading'" @click="load">刷新</el-button>
@@ -235,7 +278,7 @@ onMounted(() => {
         <div>
           请把以下一次性邀请链接离线发给 <b>{{ lastInvitation.email }}</b>（7 日内有效）：
           <div class="app-mono" style="margin-top: 6px; word-break: break-all; user-select: all">
-            {{ adminApiBase }}/tenants/{{ manageTenantId }}/invitations/{{ lastInvitation.token }}/accept
+            {{ adminApiBase }}/tenants/{{ lastInvitation.tenantId }}/invitations/{{ lastInvitation.token }}/accept
           </div>
         </div>
       </template>
@@ -243,13 +286,29 @@ onMounted(() => {
 
     <div class="app-panel">
       <div class="app-panel__title">
-        <span>租户列表（SYSTEM_ADMIN）</span>
-        <span class="app-muted">共 {{ tenants.length }} 个租户</span>
+        <div class="panel-heading">
+          <span>租户列表</span>
+          <span class="app-muted panel-heading__meta">
+            共 {{ tenants.length }} 个 <span class="app-mono">GET /api/admin/tenants</span>
+          </span>
+        </div>
+        <el-button type="primary" size="small" @click="openCreate">新建租户</el-button>
       </div>
 
       <el-table :data="tenants" size="small" border v-loading="state === 'loading'">
-        <el-table-column prop="name" label="名称" min-width="160" />
-        <el-table-column prop="slug" label="slug" min-width="140" class-name="app-mono" />
+        <el-table-column label="名称" min-width="220">
+          <template #default="{ row }">
+            <div class="tenant-name">
+              <span>{{ row.name }}</span>
+              <el-tag v-if="row.id === auth.activeTenantId" size="small" effect="plain">当前</el-tag>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="slug" min-width="140">
+          <template #default="{ row }">
+            <span class="app-mono app-muted">{{ row.slug || '-' }}</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="status" label="状态" width="100">
           <template #default="{ row }">
             <el-tag size="small" :type="statusTagType(row.status)" effect="plain">
@@ -257,10 +316,36 @@ onMounted(() => {
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="createdAt" label="创建时间" min-width="160" />
-        <el-table-column label="操作" width="110" fixed="right">
+        <el-table-column label="创建时间" min-width="160">
           <template #default="{ row }">
-            <el-button text size="small" @click="toggleTenant(row)">{{ row.status === 'ACTIVE' ? '停用' : '启用' }}</el-button>
+            <span class="app-muted">{{ formatDateTime(row.createdAt) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="190" fixed="right">
+          <template #default="{ row }">
+            <div class="row-actions">
+              <el-tooltip :disabled="memberEntryHint(row) === ''" :content="memberEntryHint(row)" placement="top">
+                <span class="member-entry">
+                  <el-button
+                    size="small"
+                    type="primary"
+                    plain
+                    :disabled="memberEntryHint(row) !== ''"
+                    @click="openMembers(row)"
+                  >
+                    成员
+                  </el-button>
+                </span>
+              </el-tooltip>
+              <el-button
+                size="small"
+                :type="row.status === 'ACTIVE' ? 'danger' : 'success'"
+                plain
+                @click="toggleTenant(row)"
+              >
+                {{ row.status === 'ACTIVE' ? '停用' : '启用' }}
+              </el-button>
+            </div>
           </template>
         </el-table-column>
         <template #empty>
@@ -271,12 +356,111 @@ onMounted(() => {
       </el-table>
     </div>
 
-    <div class="app-panel">
-      <div class="app-panel__title">
-        <span>新建租户（POST /api/admin/tenants）</span>
-        <span class="app-muted">slug 唯一；必须指定首个 OWNER（否则会产生无人管理的租户）</span>
+    <el-drawer
+      v-model="membersDrawer.visible"
+      :title="`成员管理 · ${membersDrawer.tenantName}`"
+      size="720px"
+    >
+      <div class="drawer-body">
+        <div class="drawer-meta">
+          <el-tag size="small" :type="selectedRole === 'OWNER' ? 'warning' : 'primary'" effect="plain">
+            {{ selectedRole }}
+          </el-tag>
+          <span class="app-muted">
+            {{ isOwner ? '你是该租户的 OWNER：可邀请成员、调整角色、移除成员与转让 OWNER。' : '你是该租户的 ADMIN：可邀请成员、调整角色与移除成员；转让 OWNER 仅限 OWNER。' }}
+          </span>
+        </div>
+
+        <el-alert v-if="membersError" type="warning" show-icon :closable="false" :title="membersError">
+          <template #default>
+            <div class="members-error-actions">
+              <span>启用租户无需重新登录，启用成功后点此重新加载。</span>
+              <el-button size="small" @click="loadMembers">重新加载</el-button>
+            </div>
+          </template>
+        </el-alert>
+
+        <template v-else>
+          <div class="member-toolbar">
+            <span class="app-muted member-toolbar__hint">邀请新成员</span>
+            <el-input
+              v-model="inviteForm.email"
+              placeholder="已存在用户的邮箱"
+              style="width: 240px"
+              @keyup.enter="invite"
+            />
+            <el-select v-model="inviteForm.role" style="width: 120px">
+              <el-option label="MEMBER" value="MEMBER" />
+              <el-option label="ADMIN" value="ADMIN" />
+            </el-select>
+            <el-button type="primary" :loading="inviting" @click="invite">发送邀请</el-button>
+          </div>
+
+          <el-table :data="members" size="small" border v-loading="membersLoading">
+            <el-table-column label="显示名" min-width="120">
+              <template #default="{ row }">{{ row.displayName || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="用户名" min-width="110">
+              <template #default="{ row }">
+                <span class="app-mono">{{ row.username || '-' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="邮箱" min-width="160">
+              <template #default="{ row }">
+                <span class="app-muted">{{ row.email || '-' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="statusTagType(row.memberStatus)" effect="plain">
+                  {{ statusLabel(MEMBERSHIP_STATUS_LABELS, row.memberStatus) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="角色" width="115">
+              <template #default="{ row }">
+                <el-select
+                  v-if="row.role !== 'OWNER' && canManage"
+                  :model-value="row.role"
+                  size="small"
+                  @change="(value: string) => changeRole(row, value)"
+                >
+                  <el-option label="ADMIN" value="ADMIN" />
+                  <el-option label="MEMBER" value="MEMBER" />
+                </el-select>
+                <el-tag v-else size="small" type="warning" effect="plain">{{ row.role }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="200" fixed="right">
+              <template #default="{ row }">
+                <div class="row-actions">
+                  <el-button
+                    v-if="isOwner && row.userId !== auth.user?.id && row.memberStatus === 'ACTIVE' && row.role !== 'OWNER'"
+                    size="small"
+                    type="warning"
+                    plain
+                    @click="transfer(row)"
+                  >
+                    转让 OWNER
+                  </el-button>
+                  <el-button v-if="row.role !== 'OWNER'" size="small" type="danger" plain @click="revoke(row)">移除</el-button>
+                </div>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <span class="app-muted">暂无成员</span>
+            </template>
+          </el-table>
+        </template>
+
+        <p class="app-muted member-footnote">
+          被邀请用户登录后凭一次性令牌激活成员关系（<span class="app-mono">POST /api/tenants/{id}/invitations/{token}/accept</span>）。
+        </p>
       </div>
-      <el-form label-width="120px" style="max-width: 620px">
+    </el-drawer>
+
+    <el-dialog v-model="createDialog.visible" title="新建租户" width="520px">
+      <el-form label-width="96px" @submit.prevent>
         <el-form-item label="租户名称">
           <el-input v-model="form.name" placeholder="例如：化工安全技术部" />
         </el-form-item>
@@ -299,90 +483,98 @@ onMounted(() => {
             />
           </el-select>
         </el-form-item>
-        <el-form-item>
-          <el-button :loading="saving" type="primary" @click="submit">创建租户</el-button>
-        </el-form-item>
       </el-form>
-    </div>
-
-    <div class="app-panel">
-      <div class="app-panel__title">
-        <span>成员管理（OWNER/ADMIN）</span>
-        <span class="app-muted">
-          {{ canManage ? '你对当前租户有成员管理权' : '当前租户角色无成员管理权（请求会返回 403）' }}
-        </span>
+      <div class="app-muted dialog-hint">
+        slug 全局唯一；必须指定首个 OWNER，否则会产生无人管理的租户。提交后调用
+        <span class="app-mono">POST /api/admin/tenants</span>。
       </div>
-
-      <el-form inline>
-        <el-form-item label="管理租户">
-          <el-select v-model="manageTenantId" style="width: 320px" @change="loadMembers">
-            <el-option
-              v-for="item in myMemberships.filter((m) => m.status === 'ACTIVE')"
-              :key="item.tenantId"
-              :label="`${item.tenantName}（${item.role}）`"
-              :value="item.tenantId"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="邀请邮箱">
-          <el-input v-model="inviteForm.email" placeholder="已存在用户的邮箱" style="width: 240px" />
-        </el-form-item>
-        <el-form-item label="角色">
-          <el-select v-model="inviteForm.role" style="width: 120px">
-            <el-option label="ADMIN" value="ADMIN" />
-            <el-option label="MEMBER" value="MEMBER" />
-          </el-select>
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :loading="inviting" @click="invite">邀请成员</el-button>
-        </el-form-item>
-      </el-form>
-
-      <el-table :data="members" size="small" border v-loading="membersLoading">
-        <el-table-column prop="displayName" label="显示名" min-width="120" />
-        <el-table-column prop="username" label="用户名" min-width="120" />
-        <el-table-column prop="email" label="邮箱" min-width="180" />
-        <el-table-column prop="memberStatus" label="状态" width="100">
-          <template #default="{ row }">
-            <el-tag size="small" :type="statusTagType(row.memberStatus)" effect="plain">
-              {{ statusLabel(MEMBERSHIP_STATUS_LABELS, row.memberStatus) }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="role" label="角色" width="130">
-          <template #default="{ row }">
-            <el-select
-              v-if="row.role !== 'OWNER' && canManage"
-              :model-value="row.role"
-              size="small"
-              @change="(value: string) => changeRole(row, value)"
-            >
-              <el-option label="ADMIN" value="ADMIN" />
-              <el-option label="MEMBER" value="MEMBER" />
-            </el-select>
-            <el-tag v-else size="small" type="warning" effect="plain">{{ row.role }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
-          <template #default="{ row }">
-            <el-button
-              v-if="auth.activeMembership?.role === 'OWNER' && row.userId !== auth.user?.id && row.memberStatus === 'ACTIVE'"
-              text
-              size="small"
-              @click="transfer(row)"
-            >
-              转让 OWNER
-            </el-button>
-            <el-button v-if="row.role !== 'OWNER'" text size="small" type="danger" @click="revoke(row)">移除</el-button>
-          </template>
-        </el-table-column>
-        <template #empty>
-          <span class="app-muted">暂无成员（或无管理权）</span>
-        </template>
-      </el-table>
-      <p class="app-muted" style="font-size: 12px; margin-bottom: 0">
-        被邀请用户登录后凭一次性令牌调用 POST /api/tenants/{id}/invitations/{token}/accept 激活成员关系。
-      </p>
-    </div>
+      <template #footer>
+        <el-button @click="createDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submit">创建租户</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.panel-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.panel-heading__meta {
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+.tenant-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.row-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.member-entry {
+  display: inline-flex;
+}
+
+.members-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.drawer-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.member-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: #f8fafc;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.member-toolbar__hint {
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.member-footnote {
+  font-size: 12px;
+  margin: 0;
+}
+
+.dialog-hint {
+  font-size: 12.5px;
+  line-height: 1.6;
+  margin-top: -4px;
+}
+</style>

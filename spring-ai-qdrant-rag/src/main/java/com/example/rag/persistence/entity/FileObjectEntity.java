@@ -20,6 +20,8 @@ public class FileObjectEntity {
     private String mediaType;
     @TableField("storage_status")
     private String storageStatus;
+    @TableField("ref_count")
+    private Integer refCount;
     @TableField("created_at")
     private LocalDateTime createdAt;
     @TableField("updated_at")
@@ -49,6 +51,9 @@ public class FileObjectEntity {
 
     public String getStorageStatus() { return storageStatus; }
     public void setStorageStatus(String storageStatus) { this.storageStatus = storageStatus; }
+
+    public Integer getRefCount() { return refCount; }
+    public void setRefCount(Integer refCount) { this.refCount = refCount; }
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }

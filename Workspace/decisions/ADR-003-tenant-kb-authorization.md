@@ -33,8 +33,11 @@ Accepted
 
 ADR-001、ADR-002、ADR-004、ADR-010。
 
-## 尚未解决的问题
+## 定稿补充（2026-12-03）
 
-- PENDING：`KB_ADMIN`、`EDITOR`、`VIEWER` 等知识库角色及完整权限矩阵。
-- PENDING：系统级管理员的身份及其跨租户权限边界。
-- PENDING：OWNER/ADMIN 对知识库成员管理、检索和删除的细分权限，按最终矩阵确认。
+以下原 PENDING 已由 [`../requirements/V1.0-final-baseline.md`](../requirements/V1.0-final-baseline.md) 第 2 节关闭：
+
+- KB 角色为 `KB_ADMIN / EDITOR / VIEWER`，完整动作矩阵见定稿 2.3。
+- `KB_ADMIN` 只能授予/撤销 `EDITOR/VIEWER`，不得授予或撤销 `KB_ADMIN`；租户 OWNER/ADMIN 可管理全部 KB 角色。
+- 系统级管理员为 `SYSTEM_ADMIN`，默认仅管理用户、租户、模型 Profile、配额模板和审计元数据，不读取租户知识库正文、切片原文或会话内容。
+- 租户 OWNER/ADMIN 对租户内全部知识库拥有管理权限；MEMBER 必须显式 KB 授权；不存在/越权按 404 不泄露。

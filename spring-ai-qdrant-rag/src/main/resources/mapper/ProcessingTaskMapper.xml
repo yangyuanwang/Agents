@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.rag.persistence.mapper.ProcessingTaskMapper">
+  <insert id="insertIfNoOpenTask">
+    INSERT INTO processing_task
+      (id,tenant_id,resource_type,resource_id,task_type,status,stage,progress_percent,priority,available_at,attempt_count,max_attempts,created_by,created_at,updated_at)
+    VALUES
+      (#{task.id},#{task.tenantId},#{task.resourceType},#{task.resourceId},#{task.taskType},#{task.status},#{task.stage},#{task.progressPercent},#{task.priority},#{task.availableAt},#{task.attemptCount},#{task.maxAttempts},#{task.createdBy},#{task.createdAt},#{task.updatedAt})
+    ON DUPLICATE KEY UPDATE id=processing_task.id
+  </insert>
+  <select id="selectOpenForResource" resultType="com.example.rag.persistence.entity.ProcessingTaskEntity">
+    SELECT * FROM processing_task WHERE resource_type=#{resourceType} AND resource_id=#{resourceId}
+      AND status IN ('QUEUED','RUNNING') ORDER BY created_at DESC LIMIT 1
+  </select>
+  <select id="selectClaimable" resultType="com.example.rag.persistence.entity.ProcessingTaskEntity">
+    SELECT * FROM processing_task WHERE status IN ('QUEUED','RUNNING') AND available_at&lt;=#{now}
+      AND (lease_expires_at IS NULL OR lease_expires_at&lt;=#{now})
+      AND (max_attempts IS NULL OR attempt_count&lt;max_attempts) ORDER BY priority DESC,available_at ASC LIMIT #{limit}
+  </select>
+  <update id="tryClaim">
+    UPDATE processing_task SET status='RUNNING',progress_percent=0,lease_owner=#{owner},lease_expires_at=#{expires},heartbeat_at=#{now},started_at=COALESCE(started_at,#{now}),attempt_count=attempt_count+1,updated_at=#{now}
+    WHERE id=#{id} AND status IN ('QUEUED','RUNNING') AND (lease_expires_at IS NULL OR lease_expires_at&lt;=#{now})
+      AND (max_attempts IS NULL OR attempt_count&lt;max_attempts)
+  </update>
+  <update id="renewLease">
+    UPDATE processing_task SET lease_expires_at=#{expires},heartbeat_at=#{now},updated_at=#{now}
+    WHERE id=#{id} AND status='RUNNING' AND lease_owner=#{owner} AND lease_expires_at&gt;#{now}
+  </update>
+  <update id="markSucceeded">
+    UPDATE processing_task SET status='SUCCEEDED',stage=CONCAT(#{stage},'_DONE'),progress_percent=100,completed_at=#{now},updated_at=#{now},lease_owner=NULL,lease_expires_at=NULL,error_code=NULL,error_message=NULL
+    WHERE id=#{id} AND status='RUNNING' AND lease_owner=#{owner} AND lease_expires_at&gt;#{now}
+  </update>
+  <update id="markFailed">
+    UPDATE processing_task SET status=#{status},stage=#{stage},error_code=#{errorCode},error_message=#{errorMessage},available_at=#{availableAt},completed_at=#{completedAt},updated_at=#{now},lease_owner=NULL,lease_expires_at=NULL
+    WHERE id=#{id} AND status='RUNNING' AND lease_owner=#{owner} AND lease_expires_at&gt;#{now}
+  </update>
+  <update id="updateStage">
+    UPDATE processing_task SET stage=#{stage},heartbeat_at=#{now},updated_at=#{now}
+    WHERE id=#{id} AND lease_owner=#{owner} AND status='RUNNING' AND lease_expires_at&gt;#{now}
+  </update>
+  <update id="updateProgress">
+    UPDATE processing_task SET progress_percent=#{progress},heartbeat_at=#{now},updated_at=#{now}
+    WHERE id=#{id} AND lease_owner=#{owner} AND status='RUNNING' AND lease_expires_at&gt;#{now}
+  </update>
+  <select id="countOpenByResource" resultType="int">
+    SELECT COUNT(*) FROM processing_task WHERE resource_type=#{resourceType} AND resource_id=#{resourceId} AND status IN ('QUEUED','RUNNING')
+  </select>
+  <select id="selectLatestForResource" resultType="com.example.rag.persistence.entity.ProcessingTaskEntity">
+    SELECT * FROM processing_task WHERE resource_type=#{resourceType} AND resource_id=#{resourceId} ORDER BY created_at DESC LIMIT 1
+  </select>
+  <select id="isCancellationRequested" resultType="boolean">SELECT cancel_requested FROM processing_task WHERE id=#{id}</select>
+  <select id="findExpiredExhausted" resultType="com.example.rag.persistence.entity.ProcessingTaskEntity">
+    SELECT * FROM processing_task WHERE status='RUNNING' AND lease_expires_at&lt;=#{now} AND max_attempts IS NOT NULL AND attempt_count&gt;=max_attempts ORDER BY lease_expires_at LIMIT #{limit}
+  </select>
+  <update id="failExpiredLease">
+    UPDATE processing_task SET status='FAILED',stage=CONCAT(COALESCE(stage,'TASK'),'_FAILED'),error_code='LEASE_EXPIRED_MAX_ATTEMPTS',error_message='Worker lease expired after maximum attempts',completed_at=#{now},updated_at=#{now},lease_owner=NULL,lease_expires_at=NULL
+    WHERE id=#{id} AND status='RUNNING' AND lease_expires_at&lt;=#{now} AND max_attempts IS NOT NULL AND attempt_count&gt;=max_attempts
+  </update>
+  <update id="cancelExpiredLease">
+    UPDATE processing_task SET status='CANCELLED',stage=CONCAT(COALESCE(stage,'TASK'),'_CANCELLED'),completed_at=#{now},updated_at=#{now},lease_owner=NULL,lease_expires_at=NULL
+    WHERE id=#{id} AND status='RUNNING' AND lease_expires_at&lt;=#{now} AND max_attempts IS NOT NULL AND attempt_count&gt;=max_attempts AND cancel_requested=1
+  </update>
+  <update id="requestRunningCancellation">
+    UPDATE processing_task SET cancel_requested=1,cancel_requested_by=#{actorId},cancel_requested_at=#{now},cancel_reason=#{reason},updated_at=#{now}
+    WHERE resource_type=#{resourceType} AND resource_id=#{resourceId} AND task_type=#{taskType} AND status='RUNNING' AND cancel_requested=0
+  </update>
+  <update id="cancelQueuedByResource">
+    UPDATE processing_task SET status='CANCELLED',stage='CANCELLED',cancel_requested=1,cancel_requested_by=#{actorId},cancel_requested_at=#{now},cancel_reason=#{reason},completed_at=#{now},updated_at=#{now}
+    WHERE resource_type=#{resourceType} AND resource_id=#{resourceId} AND task_type=#{taskType} AND status='QUEUED'
+  </update>
+  <update id="finishCancellation">
+    UPDATE processing_task SET status='CANCELLED',stage=CONCAT(COALESCE(stage,'TASK'),'_CANCELLED'),completed_at=#{now},updated_at=#{now},lease_owner=NULL,lease_expires_at=NULL
+    WHERE id=#{id} AND status='RUNNING' AND lease_owner=#{owner} AND lease_expires_at&gt;#{now} AND cancel_requested=1
+  </update>
+</mapper>

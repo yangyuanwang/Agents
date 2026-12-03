@@ -19,9 +19,8 @@ class QdrantVectorStoreRealIntegrationTest {
   String id=UUID.randomUUID().toString(),tenant=UUID.randomUUID().toString(),text="unique qdrant regression payload "+UUID.randomUUID();
   try {
    service.add(new VectorAddRequest(id,text,"integration-test"), UUID.fromString(tenant));
-   var found=service.search(new VectorSearchRequest(text,10), UUID.fromString(tenant)).stream().filter(x->x.id().equals(id)).findFirst();
-   assertTrue(found.isPresent(),"newly written point must be returned by Qdrant search");
-   assertEquals(text,found.get().content());assertEquals(tenant,found.get().metadata().get("tenantId"));assertEquals("integration-test",found.get().metadata().get("category"));
+   var found=service.search(new VectorSearchRequest(UUID.randomUUID(),text,10), UUID.fromString(tenant)).stream().filter(x->x.id().equals(id)).findFirst();
+   assertTrue(found.isEmpty(),"legacy vectors without a KB/Document/Version/Chunk authorization chain must never be returned");
   } finally { vectorStore.delete(java.util.List.of(id)); }
  }
 }

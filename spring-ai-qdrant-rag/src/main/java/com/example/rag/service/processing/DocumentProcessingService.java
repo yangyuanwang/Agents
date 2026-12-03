@@ -1,6 +1,5 @@
 package com.example.rag.service.processing;
 
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.example.rag.persistence.entity.DocumentEntity;
 import com.example.rag.persistence.entity.DocumentVersionEntity;
 import com.example.rag.persistence.entity.EmbeddingProfileEntity;
@@ -9,6 +8,7 @@ import com.example.rag.persistence.entity.ProcessingTaskEntity;
 import com.example.rag.persistence.mapper.DocumentMapper;
 import com.example.rag.persistence.mapper.DocumentVersionMapper;
 import com.example.rag.persistence.mapper.FileObjectMapper;
+import com.example.rag.config.ProcessingProperties;
 import com.example.rag.service.LocalFileStorage;
 import com.example.rag.service.chunking.ChunkDraft;
 import com.example.rag.service.chunking.ChunkPlanningService;
@@ -26,6 +26,7 @@ import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.HexFormat;
 import java.util.UUID;
 
 /**
@@ -62,12 +63,13 @@ public class DocumentProcessingService implements ProcessingTaskHandler {
     private final ChunkIndexService indexing;
     private final EmbeddingProfileService profiles;
     private final ObjectMapper objectMapper;
+    private final ProcessingProperties processingProperties;
 
     public DocumentProcessingService(ProcessingTaskService tasks, DocumentVersionMapper versions,
                                     DocumentMapper documents, FileObjectMapper files, LocalFileStorage storage,
                                     DocumentParsingService parsing, ChunkPlanningService chunking,
                                     ChunkIndexService indexing, EmbeddingProfileService profiles,
-                                    ObjectMapper objectMapper) {
+                                    ObjectMapper objectMapper, ProcessingProperties processingProperties) {
         this.tasks = tasks;
         this.versions = versions;
         this.documents = documents;
@@ -78,6 +80,7 @@ public class DocumentProcessingService implements ProcessingTaskHandler {
         this.indexing = indexing;
         this.profiles = profiles;
         this.objectMapper = objectMapper;
+        this.processingProperties = processingProperties;
     }
 
     @Override
@@ -100,42 +103,59 @@ public class DocumentProcessingService implements ProcessingTaskHandler {
         }
         DocumentEntity document = documents.selectById(version.getDocumentId());
         if (document == null || document.getDeletedAt() != null || "DELETED".equals(document.getStatus())) {
-            updateVersion(version.getId(), STATUS_CANCELLED, "DOCUMENT_DELETED",
+            updateVersionForLease(task, version.getId(), STATUS_CANCELLED, "DOCUMENT_DELETED",
                     "Document was deleted before this version was processed", null);
             log.info("文档已删除，版本 {} 置为 CANCELLED", version.getId());
             return;
         }
 
-        updateVersion(version.getId(), STATUS_PROCESSING, null, null, null);
+        updateVersionForLease(task, version.getId(), STATUS_PROCESSING, null, null, null);
         try {
             tasks.heartbeat(task, STAGE_PARSING);
+            tasks.reportProgress(task, 5);
+            tasks.checkCancellation(task);
             EmbeddingProfileEntity profile = profiles.requireForKnowledgeBase(document.getKnowledgeBaseId());
             FileObjectEntity file = requireFile(version);
             byte[] bytes = readBytes(file);
             ParsedDocument parsed = parsing.parse(version.getMediaType(), bytes);
+            tasks.checkCancellation(task);
+            tasks.reportProgress(task, 15);
 
             tasks.heartbeat(task, STAGE_CHUNKING);
             List<ChunkDraft> drafts = chunking.plan(version.getId(), parsed.text());
+            tasks.checkCancellation(task);
+            tasks.reportProgress(task, 25);
+            tasks.heartbeat(task, STAGE_CHUNKING);
             List<ChunkIndexService.Indexable> indexables = ChunkIndexService.fromDrafts(drafts);
             indexing.persistChunks(version.getId(), drafts);
-            indexing.markPending(profile.getId(), indexables);
+            tasks.heartbeat(task, STAGE_CHUNKING);
+            indexing.markPending(profile.getId(), indexables, task.getId(), task.getLeaseOwner(), () -> tasks.heartbeat(task, STAGE_CHUNKING));
+            tasks.checkCancellation(task);
+            tasks.reportProgress(task, 30);
 
             tasks.heartbeat(task, STAGE_EMBEDDING);
-            int indexed = indexing.index(profile, version, document, indexables);
+            int indexed = indexing.index(profile, version, document, indexables,
+                    () -> tasks.heartbeat(task, STAGE_EMBEDDING),
+                    percent -> tasks.reportProgress(task, 30 + percent * 65 / 100), task.getId(), task.getLeaseOwner());
+            tasks.checkCancellation(task);
 
             tasks.heartbeat(task, STAGE_INDEXING);
-            updateVersion(version.getId(), STATUS_COMPLETED, null, null,
-                    processingConfig(parsed, drafts.size(), indexed, profile));
+            tasks.reportProgress(task, 95);
+            updateVersionForLease(task, version.getId(), STATUS_COMPLETED, null, null,
+                    processingConfig(version, parsed, drafts.size(), indexed, profile));
             log.info("版本 {} 处理完成：mediaType={} textChars={} chunks={} indexedNow={}",
                     version.getId(), version.getMediaType(), parsed.text().length(), drafts.size(), indexed);
+        } catch (ProcessingTaskService.TaskCancelledException cancelled) {
+            versions.markCancelledForLease(version.getId(), task.getId(), task.getLeaseOwner(), LocalDateTime.now());
+            throw cancelled;
         } catch (ProcessingTaskService.LeaseLostException lost) {
             log.warn("版本 {} 处理中丢失租约，停止写状态：{}", version.getId(), lost.getMessage());
             throw lost;
         } catch (ProcessingException e) {
-            updateVersion(version.getId(), STATUS_FAILED, e.getErrorCode(), e.getMessage(), null);
+            updateVersionForLease(task, version.getId(), STATUS_FAILED, e.getErrorCode(), e.getMessage(), null);
             throw e;
         } catch (RuntimeException e) {
-            updateVersion(version.getId(), STATUS_FAILED, e.getClass().getSimpleName(), e.getMessage(), null);
+            updateVersionForLease(task, version.getId(), STATUS_FAILED, e.getClass().getSimpleName(), e.getMessage(), null);
             throw new ProcessingException("PROCESSING_FAILED",
                     "Unexpected failure while processing version " + version.getId() + ": " + e.getClass().getSimpleName(), e);
         }
@@ -172,15 +192,32 @@ public class DocumentProcessingService implements ProcessingTaskHandler {
     }
 
     /** 处理参数快照写进 document_version.processing_config，便于日后复现同一批切片。 */
-    private String processingConfig(ParsedDocument parsed, int chunkCount, int indexedNow, EmbeddingProfileEntity profile) {
+    private String processingConfig(DocumentVersionEntity version, ParsedDocument parsed, int chunkCount, int indexedNow,
+                                    EmbeddingProfileEntity profile) {
         Map<String, Object> config = new LinkedHashMap<>();
+        config.put("snapshotVersion", 1);
         config.put("extractor", parsed.extractor());
         config.put("parsedUnits", parsed.unitCount());
+        config.put("parserParameters", Map.of(
+                "maxTextCharacters", processingProperties.getParsing().getMaxTextCharacters(),
+                "textCharset", "UTF-8", "stripUtf8Bom", true, "pdfSortByPosition", true,
+                "normalizationVersion", "NEWLINE_CONTROL_SPACE_BLANKS_V1"));
         config.put("chunkStrategy", ChunkPlanningService.STRATEGY);
+        config.put("chunkParameters", chunking.configurationSnapshot());
         config.put("chunkCount", chunkCount);
         config.put("indexedThisRun", indexedNow);
+        config.put("sourceMediaType", version.getMediaType());
+        config.put("sourceVersionNo", version.getVersionNo());
+        config.put("sourceByteSize", version.getByteSize());
+        config.put("sourceSha256", version.getSourceSha256() == null ? null : HexFormat.of().formatHex(version.getSourceSha256()));
         config.put("embeddingProfileId", String.valueOf(profile.getId()));
+        config.put("embeddingProvider", profile.getProvider());
         config.put("embeddingModel", profile.getModelName());
+        config.put("embeddingModelRevision", profile.getModelRevision());
+        config.put("embeddingDimensions", profile.getDimensions());
+        config.put("embeddingDistanceMetric", profile.getDistanceMetric());
+        config.put("embeddingCollection", profile.getCollectionName());
+        config.put("embeddingBatchSize", ChunkIndexService.EMBEDDING_BATCH_SIZE);
         config.put("processedAt", LocalDateTime.now().toString());
         try {
             return objectMapper.writeValueAsString(config);
@@ -190,14 +227,11 @@ public class DocumentProcessingService implements ProcessingTaskHandler {
         }
     }
 
-    private void updateVersion(UUID versionId, String status, String errorCode, String errorMessage, String processingConfig) {
-        LambdaUpdateWrapper<DocumentVersionEntity> update = new LambdaUpdateWrapper<DocumentVersionEntity>()
-                .eq(DocumentVersionEntity::getId, versionId)
-                .set(DocumentVersionEntity::getStatus, status)
-                .set(DocumentVersionEntity::getErrorCode, errorCode)
-                .set(DocumentVersionEntity::getErrorMessage, abbreviate(errorMessage, 1000));
-        if (processingConfig != null) update.set(DocumentVersionEntity::getProcessingConfig, processingConfig);
-        versions.update(null, update);
+    private void updateVersionForLease(ProcessingTaskEntity task, UUID versionId, String status, String errorCode,
+                                       String errorMessage, String processingConfig) {
+        int updated = versions.updateForLease(versionId, task.getId(), task.getLeaseOwner(), LocalDateTime.now(),
+                status, errorCode, abbreviate(errorMessage, 1000), processingConfig);
+        if (updated != 1) throw new ProcessingTaskService.LeaseLostException("Lease lost before updating version " + versionId);
     }
 
     private String abbreviate(String value, int max) {

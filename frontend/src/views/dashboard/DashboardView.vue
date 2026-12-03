@@ -9,7 +9,7 @@ import StatCard from '@/components/StatCard.vue'
 import StatusLight from '@/components/StatusLight.vue'
 import { API_ENDPOINTS, availableEndpoints, pendingEndpoints } from '@/api/registry'
 import { isApiError } from '@/api/http'
-import { searchVectors } from '@/api/vector'
+import { searchFirstAccessibleKnowledgeBase } from '@/api/vector'
 import { fetchDashboardStats } from '@/api/system'
 import { useSystemStore } from '@/stores/system'
 import { useTenantStore } from '@/stores/tenant'
@@ -56,7 +56,7 @@ async function runProbe() {
   probe.running = true
   probe.error = ''
   try {
-    probeResults.value = await searchVectors({
+    probeResults.value = await searchFirstAccessibleKnowledgeBase({
       query: probe.query,
       topK: probe.topK
     })

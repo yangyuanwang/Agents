@@ -4,6 +4,9 @@
   <select id="selectByIdForUpdate" resultType="com.example.rag.persistence.entity.FileObjectEntity">
     SELECT * FROM file_object WHERE id = #{id} FOR UPDATE
   </select>
+  <select id="selectByTenantAndHashForUpdate" resultType="com.example.rag.persistence.entity.FileObjectEntity">
+    SELECT * FROM file_object WHERE tenant_id=#{tenantId} AND sha256=#{hash} FOR UPDATE
+  </select>
   <select id="countLinkedToKnowledgeBase" resultType="int">
     SELECT COUNT(*) FROM document d JOIN document_version dv ON dv.document_id=d.id AND dv.tenant_id=d.tenant_id
     WHERE d.knowledge_base_id=#{knowledgeBaseId} AND d.tenant_id=#{tenantId} AND d.deleted_at IS NULL AND dv.source_file_id=#{fileId}
@@ -11,10 +14,27 @@
   <select id="countVersionReferences" resultType="int">
     SELECT COUNT(*) FROM document_version WHERE tenant_id=#{tenantId} AND source_file_id=#{fileId}
   </select>
+  <update id="incrementReference">UPDATE file_object SET ref_count=ref_count+1,updated_at=CURRENT_TIMESTAMP(3) WHERE id=#{id} AND storage_status='AVAILABLE'</update>
+  <update id="reconcileReferenceCount">
+    UPDATE file_object f SET f.ref_count=(SELECT COUNT(*) FROM document_version dv WHERE dv.tenant_id=f.tenant_id AND dv.source_file_id=f.id) WHERE f.id=#{id}
+  </update>
+  <select id="findReferenceCountMismatches" resultType="com.example.rag.persistence.entity.FileObjectEntity">
+    SELECT f.* FROM file_object f WHERE f.ref_count &lt;&gt; (SELECT COUNT(*) FROM document_version dv WHERE dv.tenant_id=f.tenant_id AND dv.source_file_id=f.id) ORDER BY f.updated_at LIMIT #{limit}
+  </select>
   <update id="markDeleting">UPDATE file_object SET storage_status='DELETING',updated_at=#{updatedAt} WHERE id=#{id} AND storage_status='AVAILABLE'</update>
   <update id="markDeleted">UPDATE file_object SET storage_status='DELETED',deleted_at=#{deletedAt},updated_at=#{deletedAt} WHERE id=#{id}</update>
   <update id="touch">UPDATE file_object SET updated_at=#{updatedAt} WHERE id=#{id}</update>
   <select id="findExpiredDeleting" resultType="java.util.UUID">
     SELECT id FROM file_object WHERE storage_status='DELETING' AND updated_at&lt;=#{cutoff} ORDER BY updated_at LIMIT #{limit}
   </select>
+  <select id="findDownloadDocument" resultType="com.example.rag.persistence.entity.DocumentEntity">
+    SELECT * FROM document WHERE id=#{documentId} AND knowledge_base_id=#{knowledgeBaseId} AND tenant_id=#{tenantId} AND deleted_at IS NULL
+  </select>
+  <select id="findDownloadVersion" resultType="com.example.rag.persistence.entity.DocumentVersionEntity">
+    SELECT * FROM document_version WHERE id=#{versionId} AND document_id=#{documentId} AND tenant_id=#{tenantId} AND source_file_id=#{fileId}
+  </select>
+  <insert id="insertStorageReleaseFact">
+    INSERT IGNORE INTO file_storage_release_fact(id,tenant_id,file_object_id,released_bytes,fact_type,created_at)
+    VALUES(#{id},#{tenantId},#{fileId},#{bytes},'STORAGE_BYTES',#{createdAt})
+  </insert>
 </mapper>

@@ -8,7 +8,7 @@ import SearchResultList from '@/components/SearchResultList.vue'
 import StatCard from '@/components/StatCard.vue'
 import { judgeHit, summarize } from '@/api/evaluation'
 import { isApiError } from '@/api/http'
-import { searchVectors } from '@/api/vector'
+import { searchFirstAccessibleKnowledgeBase } from '@/api/vector'
 import { useTenantStore } from '@/stores/tenant'
 import { formatPercent, newId } from '@/utils/format'
 import type { EvaluationCase, EvaluationCaseResult } from '@/types/domain'
@@ -75,7 +75,7 @@ async function run() {
     const item = usable[index]
     const started = performance.now()
     try {
-      const hits = await searchVectors({ query: item.question, topK: config.topK })
+      const hits = await searchFirstAccessibleKnowledgeBase({ query: item.question, topK: config.topK })
       const judgement = judgeHit(hits, item.expect)
       results.value.push({
         caseId: item.id,

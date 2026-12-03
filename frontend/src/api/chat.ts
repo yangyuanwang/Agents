@@ -60,8 +60,20 @@ export function fetchConversation(id: string): Promise<ServerConversationDetail>
 }
 
 /**
- * DELETE /api/conversations/{id} 仍未实现。
- * ADR-012 只确认“用户可删除自己的会话”，但保留期、物理清理和接口语义仍为 PENDING。
+ * PATCH /api/conversations/{id}：会话改名（FR-CHAT-02），标题 1..255，仅本人 ACTIVE 会话。
+ */
+export function updateConversationTitle(id: string, title: string): Promise<ServerConversation> {
+  return request<ServerConversation>({
+    method: 'patch',
+    url: `/conversations/${id}`,
+    data: { title },
+    silent: true
+  })
+}
+
+/**
+ * DELETE /api/conversations/{id}：逻辑删除，幂等 204，立即对列表/详情不可见（FR-CHAT-02）。
+ * 物理清理按保留期异步执行，不在本接口范围。
  */
 export function removeConversation(id: string): Promise<void> {
   return request<void>({ method: 'delete', url: `/conversations/${id}`, silent: true })

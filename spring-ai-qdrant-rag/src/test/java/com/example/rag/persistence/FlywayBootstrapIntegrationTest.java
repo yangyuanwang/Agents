@@ -25,32 +25,32 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  */
 public class FlywayBootstrapIntegrationTest {
     @Test
-    void freshEmptySchemaLoadsV4SnapshotBaselinesAtFourAndRepeatedStartupIsANoop() throws Exception {
+    void freshEmptySchemaLoadsCurrentSnapshotBaselinesAtNineAndRepeatedStartupIsANoop() throws Exception {
         try (TestDatabase db = TestDatabase.create()) {
             assertEquals(0, db.businessTableCount());
-            db.applyV4Snapshot();
-            db.assertV4SnapshotShape();
+            db.applyCurrentSnapshot();
+            db.assertCurrentSnapshotShape();
 
             Flyway flyway = db.flyway();
             flyway.baseline();
             flyway.validate();
-            db.assertBaselineAtV4();
+            db.assertBaselineAtCurrentSnapshot();
             assertEquals(0, flyway.migrate().migrationsExecuted);
             assertEquals(0, flyway.migrate().migrationsExecuted);
-            db.assertBaselineAtV4();
-            db.assertV4SnapshotShape();
+            db.assertBaselineAtCurrentSnapshot();
+            db.assertCurrentSnapshotShape();
         }
     }
 
     @Test
-    void existingV4SchemaWithoutHistoryFailsClosedThenExplicitBaselinePreservesData() throws Exception {
+    void existingV4SchemaWithoutHistoryFailsClosedThenUpgradesWithoutLosingData() throws Exception {
         try (TestDatabase db = TestDatabase.create()) {
             db.applyV4Snapshot();
             String marker = "s1-01-" + UUID.randomUUID();
             db.insertUser(marker);
             db.assertV4SnapshotShape();
 
-            Flyway flyway = db.flyway();
+            Flyway flyway = db.flywayAtBaseline("4");
             FlywayException failure = assertThrows(FlywayException.class, flyway::migrate);
             String failureText = failure.toString().toLowerCase();
             assertTrue(failureText.contains("baseline") || failureText.contains("non-empty"), failure.toString());
@@ -61,37 +61,37 @@ public class FlywayBootstrapIntegrationTest {
             // The operator has verified the full V4 snapshot before this explicit adoption step.
             flyway.baseline();
             flyway.validate();
+            assertEquals(5, flyway.migrate().migrationsExecuted);
             assertEquals(0, flyway.migrate().migrationsExecuted);
-            assertEquals(0, flyway.migrate().migrationsExecuted);
-            db.assertBaselineAtV4();
+            db.assertVersionNineAfterV4Upgrade();
             assertEquals(1, db.userCount(marker));
-            db.assertV4SnapshotShape();
+            db.assertCurrentSnapshotShape();
         }
     }
 
     @Test
-    void failedV5FixtureIsReportedAndCanBeRecoveredOnlyAfterExplicitRepair() throws Exception {
+    void failedV10FixtureIsReportedAndCanBeRecoveredOnlyAfterExplicitRepair() throws Exception {
         try (TestDatabase db = TestDatabase.create()) {
-            db.applyV4Snapshot();
+            db.applyCurrentSnapshot();
             db.flyway().baseline();
 
-            Flyway broken = db.flyway("classpath:db/migration", "classpath:s1test/failure");
+            Flyway broken = db.flywayAtBaseline("9", "classpath:db/migration", "classpath:s1test/failure-v10");
             FlywayException failure = assertThrows(FlywayException.class, broken::migrate);
             assertTrue(failure.toString().toLowerCase().contains("s1_01_migration_failure_probe"), failure.toString());
-            assertEquals(1, db.scalar("SELECT COUNT(*) FROM flyway_schema_history WHERE version='5' AND success=0"));
+            assertEquals(1, db.scalar("SELECT COUNT(*) FROM flyway_schema_history WHERE version='10' AND success=0"));
             assertFalse(db.tableExists("s1_01_migration_failure_probe"));
-            db.assertV4SnapshotShape();
+            db.assertCurrentSnapshotShape();
 
             // The fixture failed before changing the schema. Repair is explicit and limited to this disposable test DB.
             broken.repair();
-            assertEquals(0, db.scalar("SELECT COUNT(*) FROM flyway_schema_history WHERE version='5' AND success=0"));
+            assertEquals(0, db.scalar("SELECT COUNT(*) FROM flyway_schema_history WHERE version='10' AND success=0"));
 
-            Flyway recovered = db.flyway("classpath:db/migration", "classpath:s1test/recovery");
+            Flyway recovered = db.flywayAtBaseline("9", "classpath:db/migration", "classpath:s1test/recovery-v10");
             assertEquals(1, recovered.migrate().migrationsExecuted);
             assertEquals(0, recovered.migrate().migrationsExecuted);
             recovered.validate();
             assertTrue(db.tableExists("s1_01_migration_recovery_probe"));
-            assertEquals("5", recovered.info().current().getVersion().getVersion());
+            assertEquals("10", recovered.info().current().getVersion().getVersion());
         }
     }
 
@@ -138,25 +138,34 @@ public class FlywayBootstrapIntegrationTest {
         public String password() { return password; }
 
         public Flyway flyway() {
-            return flyway("classpath:db/migration");
+            return flywayAtBaseline("9", "classpath:db/migration");
         }
 
-        Flyway flyway(String... locations) {
+        Flyway flywayAtBaseline(String baselineVersion, String... locations) {
             return Flyway.configure()
                     .dataSource(urlFor(schema), user, password)
                     .locations(locations)
                     .schemas(schema)
                     .defaultSchema(schema)
                     .baselineOnMigrate(false)
-                    .baselineVersion("4")
+                    .baselineVersion(baselineVersion)
                     .validateOnMigrate(true)
                     .cleanDisabled(true)
                     .load();
         }
 
         public void applyV4Snapshot() throws Exception {
+            Path snapshot = Path.of("src", "test", "resources", "db", "fixtures", "schema-v4.sql").toAbsolutePath().normalize();
+            executeSnapshot(snapshot, "V4 schema fixture");
+        }
+
+        public void applyCurrentSnapshot() throws Exception {
             Path snapshot = Path.of("..", "Workspace", "database", "schema-mysql.sql").toAbsolutePath().normalize();
-            assertTrue(Files.isRegularFile(snapshot), "V4 schema snapshot not found: " + snapshot);
+            executeSnapshot(snapshot, "current schema snapshot");
+        }
+
+        private void executeSnapshot(Path snapshot, String description) throws Exception {
+            assertTrue(Files.isRegularFile(snapshot), description + " not found: " + snapshot);
             String[] lines = Files.readString(snapshot, StandardCharsets.UTF_8).split("\\R", -1);
             StringBuilder script = new StringBuilder();
             for (String line : lines) {
@@ -183,10 +192,26 @@ public class FlywayBootstrapIntegrationTest {
             assertEquals(1, scalar("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='user' AND column_name='id' AND data_type='char' AND character_maximum_length=36 AND collation_name='ascii_bin'"));
         }
 
-        void assertBaselineAtV4() throws Exception {
-            assertEquals("4", flyway().info().current().getVersion().getVersion());
-            assertEquals(1, scalar("SELECT COUNT(*) FROM flyway_schema_history WHERE version='4' AND type='BASELINE' AND success=1"));
+        void assertCurrentSnapshotShape() throws Exception {
+            assertEquals(19, businessTableCount(), "expected the cumulative 19-table schema snapshot");
+            assertEquals(36, scalar("SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND constraint_type='FOREIGN KEY'"));
+            assertEquals(3, scalar("SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND constraint_type='CHECK'"));
+            assertEquals(1, scalar("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='file_storage_release_fact' AND table_type='BASE TABLE'"));
+            assertEquals(1, scalar("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='file_object' AND column_name='ref_count'"));
+            assertEquals(1, scalar("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='processing_task' AND column_name='progress_percent'"));
+            assertEquals(1, scalar("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='processing_task' AND index_name='uq_task_active_resource'"));
+        }
+
+        void assertBaselineAtCurrentSnapshot() throws Exception {
+            assertEquals("9", flyway().info().current().getVersion().getVersion());
+            assertEquals(1, scalar("SELECT COUNT(*) FROM flyway_schema_history WHERE version='9' AND type='BASELINE' AND success=1"));
             assertEquals(0, scalar("SELECT COUNT(*) FROM flyway_schema_history WHERE version IN ('2','3','4') AND type <> 'BASELINE'"));
+        }
+
+        void assertVersionNineAfterV4Upgrade() throws Exception {
+            assertEquals("9", flyway().info().current().getVersion().getVersion());
+            assertEquals(1, scalar("SELECT COUNT(*) FROM flyway_schema_history WHERE version='4' AND type='BASELINE' AND success=1"));
+            assertEquals(5, scalar("SELECT COUNT(*) FROM flyway_schema_history WHERE version IN ('5','6','7','8','9') AND success=1"));
         }
 
         int businessTableCount() throws Exception {

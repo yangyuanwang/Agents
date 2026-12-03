@@ -3,6 +3,7 @@ package com.example.rag.controller;
 import com.example.rag.dto.ConversationCreateRequest;
 import com.example.rag.dto.ConversationDetailResponse;
 import com.example.rag.dto.ConversationPageResponse;
+import com.example.rag.dto.ConversationRenameRequest;
 import com.example.rag.dto.ConversationResponse;
 import com.example.rag.service.ConversationService;
 import com.example.rag.security.AuthenticatedUser;
@@ -46,5 +47,21 @@ public class ConversationController {
     public ConversationDetailResponse detail(@PathVariable java.util.UUID id) {
         AuthenticatedUser principal = SecurityUtils.requireAuthenticated();
         return service.detail(id, principal.userId(), principal.tenantId());
+    }
+
+    /** PATCH /api/conversations/{id}：会话改名（FR-CHAT-02），仅本人 ACTIVE 会话。 */
+    @PatchMapping("/{id}")
+    public ConversationResponse rename(@PathVariable java.util.UUID id,
+                                       @Valid @RequestBody ConversationRenameRequest request) {
+        AuthenticatedUser principal = SecurityUtils.requireAuthenticated();
+        return service.rename(id, principal.userId(), principal.tenantId(), request.title());
+    }
+
+    /** DELETE /api/conversations/{id}：逻辑删除，幂等 204，立即对查询/详情不可见（FR-CHAT-02）。 */
+    @DeleteMapping("/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void delete(@PathVariable java.util.UUID id) {
+        AuthenticatedUser principal = SecurityUtils.requireAuthenticated();
+        service.delete(id, principal.userId(), principal.tenantId());
     }
 }

@@ -19,14 +19,14 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
  * 检索结果的服务端二次校验（一致性分析 C3 的「权威门禁」，ADR-012/ADR-016；活动版本规则见 DR-12）。
  *
- * <p>Qdrant 的 payload filter 不是删除门禁：逻辑删除后向量点可能还没清掉。因此候选结果一律回到 MySQL
- * 复核文档、版本与索引状态，命中已删除/未索引的点就直接丢弃。历史手工写入的片段（{@code /api/vector/add}
- * 的 tenantId/category，没有 chunkId）不参与新模型，原样放行，避免把已有演示数据判成“没有结果”。</p>
+ * <p>Qdrant payload filter 不是删除门禁：旧向量可能仍在。因此候选必须能关联 MySQL 中的 Chunk、Version、
+ * Document 和索引状态。没有 chunkId 的历史向量无法证明所属文档仍可访问，一律拒绝。</p>
  *
  * <p>活动版本（DR-12，APPROVED_PRODUCT_DECISION）：只检索活动版本；文档尚未激活任何版本
  * （active_version_id IS NULL）时其已索引版本不再放行，检索返回零结果。</p>
@@ -74,15 +74,13 @@ public class RetrievalGate {
         List<UUID> versionIds = new ArrayList<>();
         for (VectorSearchResult hit : candidates) {
             Candidate candidate = new Candidate(hit, uuid(hit.metadata(), "chunkId"),
-                    uuid(hit.metadata(), "documentVersionId"), uuid(hit.metadata(), "embeddingProfileId"));
+                    uuid(hit.metadata(), "documentVersionId"), uuid(hit.metadata(), "embeddingProfileId"),
+                    uuid(hit.metadata(), "tenantId"), uuid(hit.metadata(), "knowledgeBaseId"),
+                    uuid(hit.metadata(), "documentId"));
             parsed.add(candidate);
             if (candidate.chunkId() != null) chunkIds.add(candidate.chunkId());
             if (candidate.versionId() != null) versionIds.add(candidate.versionId());
         }
-        if (chunkIds.isEmpty()) {
-            return new Outcome(candidates, Map.of());
-        }
-
         Map<UUID, ChunkEntity> chunkById = new HashMap<>();
         for (ChunkEntity row : chunks.selectBatchIds(chunkIds)) chunkById.put(row.getId(), row);
         Map<UUID, DocumentVersionEntity> versionById = new HashMap<>();
@@ -132,7 +130,7 @@ public class RetrievalGate {
                                    Map<UUID, DocumentVersionEntity> versionById,
                                    Map<UUID, DocumentEntity> documentById,
                                    Map<UUID, Map<UUID, String>> statusByProfile) {
-        if (candidate.chunkId() == null) return null;                       // 旧手工片段，不属于新模型
+        if (candidate.chunkId() == null) return CHUNK_MISSING;               // 无法证明资源仍可访问的历史向量必须拒绝
         ChunkEntity chunk = chunkById.get(candidate.chunkId());
         if (chunk == null) return CHUNK_MISSING;                            // 切片行已删除（含被引用保留以外的清理）
         DocumentVersionEntity version = versionById.get(candidate.versionId());
@@ -141,9 +139,20 @@ public class RetrievalGate {
         if (document == null || document.getDeletedAt() != null || "DELETED".equals(document.getStatus())) {
             return DOCUMENT_DELETED;
         }
+        // Qdrant payload is a filter/display hint, never the resource relationship authority.
+        // Verify the entire Chunk -> Version -> Document chain and ensure payload scope agrees
+        // with MySQL so a stale/malformed point cannot relabel another version's chunk as active.
+        if (!Objects.equals(version.getId(), chunk.getDocumentVersionId())
+                || !Objects.equals(version.getDocumentId(), document.getId())
+                || !Objects.equals(version.getTenantId(), document.getTenantId())
+                || !Objects.equals(candidate.documentId(), document.getId())
+                || !Objects.equals(candidate.tenantId(), document.getTenantId())
+                || !Objects.equals(candidate.knowledgeBaseId(), document.getKnowledgeBaseId())) {
+            return VERSION_UNAVAILABLE;
+        }
         String status = statusByProfile.getOrDefault(candidate.profileId(), Map.of()).get(candidate.chunkId());
         if (!"INDEXED".equals(status)) return INDEX_NOT_READY;              // 缺行也算未索引
-        if (version.getStatus() == null || "DELETED".equals(version.getStatus()) || "CANCELLED".equals(version.getStatus())) {
+        if (!"COMPLETED".equals(version.getStatus())) {
             return VERSION_UNAVAILABLE;
         }
         UUID activeId = document.getActiveVersionId();
@@ -163,6 +172,7 @@ public class RetrievalGate {
         }
     }
 
-    private record Candidate(VectorSearchResult hit, UUID chunkId, UUID versionId, UUID profileId) {
+    private record Candidate(VectorSearchResult hit, UUID chunkId, UUID versionId, UUID profileId,
+                             UUID tenantId, UUID knowledgeBaseId, UUID documentId) {
     }
 }

@@ -148,9 +148,12 @@ class ChatRagIntegrationTest {
         if (document != null) jdbc.update("DELETE FROM document WHERE id=?", str(document));
         if (file != null) jdbc.update("DELETE FROM file_object WHERE id=?", str(file));
         if (kb != null) jdbc.update("DELETE FROM knowledge_base WHERE id=?", str(kb));
+        // 越权/401 用例会写 audit_log（recordDenied），audit_log.tenant_id 有外键指向 tenant，须先于 tenant 清理。
+        if (tenant != null) jdbc.update("DELETE FROM audit_log WHERE tenant_id=?", str(tenant));
         if (tenant != null) jdbc.update("DELETE FROM tenant_member WHERE tenant_id=?", str(tenant));
         if (tenant != null) jdbc.update("DELETE FROM tenant WHERE id=?", str(tenant));
         if (user != null) jdbc.update("DELETE FROM `user` WHERE id=?", str(user));
+        if (otherTenant != null) jdbc.update("DELETE FROM audit_log WHERE tenant_id=?", str(otherTenant));
         if (otherTenant != null) jdbc.update("DELETE FROM tenant_member WHERE tenant_id=?", str(otherTenant));
         if (otherTenant != null) jdbc.update("DELETE FROM tenant WHERE id=?", str(otherTenant));
         if (otherUser != null) jdbc.update("DELETE FROM `user` WHERE id=?", str(otherUser));
@@ -274,6 +277,8 @@ class ChatRagIntegrationTest {
                             .content(json.writeValueAsString(Map.of("knowledgeBaseId", str(kb)))))
                     .andExpect(status().isForbidden());
         } finally {
+            // 403 用例触发 recordDenied 写 audit_log，其 tenant_id 外键指向 tenant，须先清理。
+            jdbc.update("DELETE FROM audit_log WHERE tenant_id=?", str(lonerTenant));
             jdbc.update("DELETE FROM tenant_member WHERE tenant_id=?", str(lonerTenant));
             jdbc.update("DELETE FROM tenant WHERE id=?", str(lonerTenant));
             jdbc.update("DELETE FROM `user` WHERE id=?", str(lonerUser));

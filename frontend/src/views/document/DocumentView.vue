@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type UploadFile, type UploadUserFile } from 'element-plus'
 
 import PageHeader from '@/components/PageHeader.vue'
@@ -7,6 +7,10 @@ import { isApiError } from '@/api/http'
 import {
   createDocument,
   createDocumentVersion,
+  cancelDocumentVersion,
+  retryDocumentVersion,
+  retryDocumentVersionCleanup,
+  downloadDocumentVersion,
   deleteDocument,
   getDocument,
   getDocumentVersion,
@@ -44,6 +48,7 @@ const uploading = ref(false)
 const uploadedFile = ref<FileObjectUploadResult | null>(null)
 const documentDialog = reactive({ visible: false, saving: false, mode: 'create' as 'create' | 'edit', id: '', displayName: '' })
 const versionDialog = reactive({ visible: false, loading: false, saving: false, document: null as DocumentRecord | null, items: [] as DocumentVersion[] })
+let versionRefreshTimer: ReturnType<typeof setInterval> | undefined
 const detailDialog = reactive({ visible: false, loading: false, item: null as DocumentRecord | null })
 const versionDetail = ref<DocumentVersion | null>(null)
 const writer = reactive({ id: newUuid(), content: '', category: 'general', saving: false, result: '' })
@@ -116,6 +121,14 @@ watch(knowledgeBaseId, () => {
 })
 
 watch(() => tenant.tenantId, () => void loadKnowledgeBases())
+watch(() => versionDialog.visible, (visible) => {
+  if (versionRefreshTimer) clearInterval(versionRefreshTimer)
+  versionRefreshTimer = undefined
+  if (visible) versionRefreshTimer = setInterval(() => {
+    const id = versionDialog.document?.id
+    if (id && !versionDialog.loading) void refreshVersions(id).catch((error) => ElMessage.error(`刷新版本状态失败：${errorMessage(error)}`))
+  }, 3000)
+})
 
 function onFileChange(file: UploadFile) {
   uploadedFile.value = null
@@ -276,6 +289,47 @@ async function inspectVersion(version: DocumentVersion) {
   }
 }
 
+async function downloadVersion(version: DocumentVersion) {
+  const doc = versionDialog.document
+  if (!doc) return
+  try {
+    await downloadDocumentVersion({ knowledgeBaseId: doc.knowledgeBaseId, documentId: doc.id, versionId: version.id, fileObjectId: version.fileObjectId })
+  } catch (error) { ElMessage.error(`下载源文件失败：${errorMessage(error)}`) }
+}
+
+async function cancelVersion(version: DocumentVersion) {
+  const doc = versionDialog.document
+  if (!doc || !['UPLOADED', 'PROCESSING'].includes(version.status)) return
+  try {
+    const { value: reason } = await ElMessageBox.prompt('请输入取消原因', '取消版本处理', { inputValue: '用户取消', inputValidator: value => !!value?.trim() || '取消原因不能为空' })
+    await cancelDocumentVersion(doc.id, version.id, reason)
+    ElMessage.success('已提交取消请求')
+    await refreshVersions(doc.id)
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(`取消处理失败：${errorMessage(error)}`)
+  }
+}
+
+async function retryVersion(version: DocumentVersion) {
+  const doc = versionDialog.document
+  if (!doc || version.status !== 'FAILED') return
+  try {
+    await retryDocumentVersion(doc.id, version.id)
+    ElMessage.success('已重新排入处理队列')
+    await refreshVersions(doc.id)
+  } catch (error) { ElMessage.error(`重试处理失败：${errorMessage(error)}`) }
+}
+
+async function retryVersionCleanup(version: DocumentVersion) {
+  const doc = versionDialog.document
+  if (!doc) return
+  try {
+    await retryDocumentVersionCleanup(doc.knowledgeBaseId, doc.id, version.id)
+    ElMessage.success('向量清理已重新排队')
+    await refreshVersions(doc.id)
+  } catch (error) { ElMessage.error(`清理重试失败：${errorMessage(error)}`) }
+}
+
 /** 文档/版本状态统一走共享中文映射（utils/status.ts），未知状态原样展示。 */
 function statusLabel(status: string) {
   return translateStatus(DOCUMENT_STATUS_LABELS, status)
@@ -305,6 +359,7 @@ async function saveChunk() {
 }
 
 onMounted(() => void loadKnowledgeBases())
+onBeforeUnmount(() => { if (versionRefreshTimer) clearInterval(versionRefreshTimer) })
 </script>
 
 <template>
@@ -388,12 +443,18 @@ onMounted(() => void loadKnowledgeBases())
 
     <el-dialog v-model="versionDialog.visible" :title="`版本管理${versionDialog.document ? ` · ${versionDialog.document.displayName}` : ''}`" width="850px">
       <el-table :data="versionDialog.items" border v-loading="versionDialog.loading">
-        <el-table-column prop="versionNo" label="版本" width="80"><template #default="{ row }">V{{ row.versionNo }}</template></el-table-column><el-table-column prop="originalFilename" label="文件名" min-width="180" /><el-table-column prop="byteSize" label="大小" width="110"><template #default="{ row }">{{ formatBytes(row.byteSize) }}</template></el-table-column><el-table-column label="状态" width="120"><template #default="{ row }"><el-tag size="small" :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag></template></el-table-column><el-table-column label="活动版本" width="100"><template #default="{ row }">{{ versionDialog.document?.activeVersionId === row.id ? '当前' : '' }}</template></el-table-column><el-table-column label="操作" width="170"><template #default="{ row }"><el-button text size="small" @click="inspectVersion(row)">详情</el-button><el-button text size="small" :disabled="row.status !== 'COMPLETED' || versionDialog.document?.activeVersionId === row.id" @click="activateVersion(row)">设为活动</el-button></template></el-table-column>
+        <el-table-column prop="versionNo" label="版本" width="80"><template #default="{ row }">V{{ row.versionNo }}</template></el-table-column><el-table-column prop="originalFilename" label="文件名" min-width="180" /><el-table-column prop="byteSize" label="大小" width="110"><template #default="{ row }">{{ formatBytes(row.byteSize) }}</template></el-table-column><el-table-column label="状态" width="120"><template #default="{ row }"><el-tag size="small" :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag></template></el-table-column><el-table-column label="Worker阶段 / 进度" width="190"><template #default="{ row }"><el-tag size="small" effect="plain">{{ row.taskStatus ?? row.status }} · {{ row.taskStage ?? '等待' }}</el-tag><el-progress v-if="row.taskProgress != null" :percentage="row.taskProgress" :stroke-width="6" style="margin-top:6px" /><div v-if="row.taskErrorMessage" class="app-muted">{{ row.taskErrorMessage }}</div></template></el-table-column><el-table-column label="活动版本" width="100"><template #default="{ row }">{{ versionDialog.document?.activeVersionId === row.id ? '当前' : '' }}</template></el-table-column><el-table-column label="操作" width="170"><template #default="{ row }"><el-button text size="small" @click="inspectVersion(row)">详情</el-button><el-button text size="small" @click="downloadVersion(row)">下载源文件</el-button><el-button text size="small" type="warning" :disabled="!['UPLOADED','PROCESSING'].includes(row.status)" @click="cancelVersion(row)">取消处理</el-button><el-button text size="small" type="primary" :disabled="row.status !== 'FAILED'" @click="retryVersion(row)">重试</el-button><el-button text size="small" type="warning" :disabled="row.status !== 'CANCELLED' || row.taskStatus !== 'FAILED'" @click="retryVersionCleanup(row)">重试清理</el-button><el-button text size="small" :disabled="row.status !== 'COMPLETED' || versionDialog.document?.activeVersionId === row.id" @click="activateVersion(row)">设为活动</el-button></template></el-table-column>
         <template #empty><span class="app-muted">暂无版本</span></template>
       </el-table>
-      <el-alert v-if="versionDetail" type="info" :closable="false" style="margin-top:12px" :title="`V${versionDetail.versionNo} · ${statusLabel(versionDetail.status)} · ${versionDetail.originalFilename}`">文件 ID：{{ versionDetail.fileObjectId }}；SHA256：{{ versionDetail.sha256 }}</el-alert>
+      <el-alert v-if="versionDetail" type="info" :closable="false" style="margin-top:12px" :title="`V${versionDetail.versionNo} · ${statusLabel(versionDetail.status)} · ${versionDetail.originalFilename}`">文件 ID：{{ versionDetail.fileObjectId }}；SHA256：{{ versionDetail.sha256 }}；任务：{{ versionDetail.taskStatus ?? '无' }} / {{ versionDetail.taskStage ?? '等待' }}（{{ versionDetail.taskAttempt ?? 0 }}/{{ versionDetail.taskMaxAttempts ?? 0 }}）；{{ versionDetail.taskErrorMessage ?? versionDetail.errorMessage ?? '' }}</el-alert>
       <div v-if="uploadedFile" class="app-muted" style="margin-top:12px">已有上传文件可加入此文档作为新版本（服务端生成版本号）。</div>
       <template #footer><el-button v-if="uploadedFile" type="primary" :loading="versionDialog.saving" @click="addUploadedVersion">将已上传文件创建为新版本</el-button><el-button @click="versionDialog.visible = false">关闭</el-button></template>
     </el-dialog>
   </div>
 </template>
+
+
+
+
+
+

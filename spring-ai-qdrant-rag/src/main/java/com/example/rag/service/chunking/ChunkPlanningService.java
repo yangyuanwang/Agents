@@ -11,6 +11,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.Map;
 
 /**
  * 字符级贪心切片（ADR-015）。
@@ -97,6 +98,13 @@ public class ChunkPlanningService {
             throw ProcessingException.nonRetryable("EMPTY_TEXT", "Chunking produced no non-empty chunk");
         }
         return chunks;
+    }
+
+    public Map<String, Object> configurationSnapshot() {
+        ProcessingProperties.Chunk config = properties.getChunk();
+        return Map.of("strategy", STRATEGY, "targetCharacters", config.getTargetCharacters(),
+                "overlapCharacters", config.getOverlapCharacters(), "maxCharacters", config.getMaxCharacters(),
+                "charactersPerToken", config.getCharactersPerToken(), "maxChunksPerVersion", config.getMaxChunksPerVersion());
     }
 
     /**

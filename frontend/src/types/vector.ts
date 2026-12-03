@@ -18,6 +18,7 @@ export interface VectorAddResponse {
 
 /** com.example.rag.dto.VectorSearchRequest：租户范围由服务端决定；topK 受 @Min(1) @Max(100) 约束。 */
 export interface VectorSearchRequest {
+  knowledgeBaseId: string
   query: string
   topK: number
 }

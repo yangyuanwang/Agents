@@ -73,6 +73,7 @@ public class FileObjectService {
             }
             if (actualSize == 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "文件不能为空");
             digest = sha.digest();
+            validateDeclaredMime(ext, file.getContentType());
             validateMagic(ext, staging);
             final long size = actualSize;
             final byte[] hash = digest;
@@ -149,12 +150,34 @@ public class FileObjectService {
         boolean valid = switch (ext) {
             case "pdf" ->
                     length >= 5 && head[0] == '%' && head[1] == 'P' && head[2] == 'D' && head[3] == 'F' && head[4] == '-';
-            case "docx" -> length >= 4 && head[0] == 'P' && head[1] == 'K' && head[2] == 3 && head[3] == 4;
+            case "docx" -> isDocxPackage(head, length, path);
             case "txt", "md" -> isTextFile(path);
             default -> false;
         };
         if (!valid)
             throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "文件内容与扩展名不匹配或文件格式无效");
+    }
+
+    private boolean isDocxPackage(byte[] head, int length, Path path) {
+        if (length < 4 || head[0] != 'P' || head[1] != 'K' || head[2] != 3 || head[3] != 4) return false;
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(path.toFile())) {
+            return zip.getEntry("[Content_Types].xml") != null && zip.getEntry("word/document.xml") != null;
+        } catch (IOException ex) {
+            return false;
+        }
+    }
+
+    private void validateDeclaredMime(String ext, String declaredMime) {
+        if (declaredMime == null || declaredMime.isBlank() || "application/octet-stream".equalsIgnoreCase(declaredMime)) return;
+        String normalized = declaredMime.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        boolean matches = switch (ext) {
+            case "pdf" -> "application/pdf".equals(normalized);
+            case "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(normalized);
+            case "md" -> "text/markdown".equals(normalized) || "text/plain".equals(normalized);
+            case "txt" -> "text/plain".equals(normalized);
+            default -> false;
+        };
+        if (!matches) throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "请求 MIME 类型与支持的文件扩展名不匹配");
     }
 
     private boolean isTextFile(Path path) throws IOException {
@@ -182,27 +205,65 @@ public class FileObjectService {
         return map(f);
     }
 
+    @Transactional(readOnly = true)
+    public AuthorizedDownload resolveAuthorizedDownload(UUID knowledgeBaseId, UUID documentId, UUID versionId, UUID fileId, UUID tenantId) {
+        KnowledgeBaseEntity kb = knowledgeBases.selectById(knowledgeBaseId);
+        if (kb == null || !tenantId.equals(kb.getTenantId())) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在");
+        var document = files.findDownloadDocument(knowledgeBaseId, documentId, tenantId);
+        if (document == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在");
+        var version = files.findDownloadVersion(documentId, versionId, fileId, tenantId);
+        if (version == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在");
+        FileObjectEntity file = files.selectOne(new QueryWrapper<FileObjectEntity>().eq("id", fileId).eq("tenant_id", tenantId));
+        if (file == null || !"AVAILABLE".equals(file.getStorageStatus())) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在");
+        try {
+            Path path = storage.resolve(file.getStorageKey());
+            if (!Files.isRegularFile(path)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在");
+            return new AuthorizedDownload(path, version.getOriginalFilename(), file.getMediaType());
+        } catch (IOException ex) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在");
+        }
+    }
+
+    public record AuthorizedDownload(Path path, String filename, String mediaType) { }
+
     @Transactional
     public int claimForDeletion(UUID fileId) {
         FileObjectEntity f = files.selectByIdForUpdate(fileId);
         if (f == null || !"AVAILABLE".equals(f.getStorageStatus())) return 0;
-        if (files.countVersionReferences(f.getTenantId(), fileId) > 0) return 0;
+        int actualReferences = files.countVersionReferences(f.getTenantId(), fileId);
+        int materializedReferences = f.getRefCount() == null ? 0 : f.getRefCount();
+        if (materializedReferences != actualReferences) {
+            // Repair under the same row lock and defer deletion to a later sweep.
+            // A stale low projection must never authorize physical removal.
+            files.reconcileReferenceCount(fileId);
+            return 0;
+        }
+        if (actualReferences > 0) return 0;
         return files.markDeleting(fileId, LocalDateTime.now());
     }
 
-    @Transactional
     public boolean cleanupClaimed(UUID fileId) {
-        FileObjectEntity f = files.selectByIdForUpdate(fileId);
-        if (f == null || !"DELETING".equals(f.getStorageStatus())) return false;
-        if (files.countVersionReferences(f.getTenantId(), fileId) > 0) return false;
+        FileObjectEntity claimed = transactions.execute(status -> {
+            FileObjectEntity row = files.selectByIdForUpdate(fileId);
+            if (row == null || !"DELETING".equals(row.getStorageStatus()) || (row.getRefCount() != null && row.getRefCount() > 0)) return null;
+            return row;
+        });
+        if (claimed == null) return false;
         try {
-            storage.delete(f.getStorageKey());
+            storage.delete(claimed.getStorageKey());
         } catch (IOException ex) {
-            files.touch(fileId, LocalDateTime.now());
+            transactions.executeWithoutResult(status -> files.touch(fileId, LocalDateTime.now()));
             return false;
         }
-        files.markDeleted(fileId, LocalDateTime.now());
-        return true;
+        return Boolean.TRUE.equals(transactions.execute(status -> {
+            FileObjectEntity current = files.selectByIdForUpdate(fileId);
+            if (current == null || !"DELETING".equals(current.getStorageStatus()) || (current.getRefCount() != null && current.getRefCount() > 0)) return false;
+            LocalDateTime deletedAt = LocalDateTime.now();
+            if (files.markDeleted(fileId, deletedAt) != 1) return false;
+            files.insertStorageReleaseFact(UUID.randomUUID(), current.getTenantId(), fileId,
+                    current.getByteSize() == null ? 0L : current.getByteSize(), deletedAt);
+            return true;
+        }));
     }
 
     public int retryCleanupBatch() {
@@ -210,14 +271,14 @@ public class FileObjectService {
         int done = 0;
         for (UUID id : ids) {
             try {
-                if (Boolean.TRUE.equals(transactions.execute(s -> cleanupClaimed(id)))) done++;
+                if (cleanupClaimed(id)) done++;
             } catch (Exception ignored) {/* retry on next scan; keep DELETING */}
         }
         return done;
     }
 
     private FileObjectEntity findByHashForUpdate(UUID tenant, byte[] hash) {
-        return files.selectOne(new QueryWrapper<FileObjectEntity>().eq("tenant_id", tenant).eq("sha256", hash).last("FOR UPDATE"));
+        return files.selectByTenantAndHashForUpdate(tenant, hash);
     }
 
     private FileObjectResponse map(FileObjectEntity e) {

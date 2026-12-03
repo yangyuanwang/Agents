@@ -7,4 +7,6 @@ import java.util.UUID;
  */
 public record DocumentVersionResponse(UUID id,UUID documentId,int versionNo,UUID fileObjectId,String sha256,
         String mediaType,long byteSize,String originalFilename,String status,LocalDateTime createdAt,
-        LocalDateTime activatedAt,String errorCode,String errorMessage) { }
+        LocalDateTime activatedAt,String errorCode,String errorMessage,String taskStatus,String taskStage,
+        Integer taskProgress,
+        Integer taskAttempt,Integer taskMaxAttempts,String taskErrorCode,String taskErrorMessage) { }

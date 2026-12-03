@@ -5,6 +5,8 @@ PENDING）。本文件是当前唯一物理设计正文，不等于已冻结
 DDL，也不授权建表或迁移。** 本设计覆盖逻辑模型既有 17
 个实体，不增加正式实体。实现现状仍以源码和数据库为准；UUID 存储类型以 ADR-014 的 CHAR(36) 决策为准。
 
+> **2026-12-03 说明：** 本文中的“枚举 PENDING/角色矩阵 PENDING/保留期 PENDING”等业务未决项，已由 [`../requirements/V1.0-final-baseline.md`](../requirements/V1.0-final-baseline.md) 关闭。本文保留为字段与关系候选；状态枚举按定稿第 5 节，新增表按 `design/schema-plan.md`，在 V10+ 迁移落地时同步修订本表。剩余 PENDING 仅限 MySQL 能力与索引实现验证。
+
 ## 1. 范围与状态标记
 
 -   **已确认**：来自 Accepted ADR 或用户已确认的逻辑/字段决策。
@@ -29,8 +31,7 @@ ChunkVector 已确认自然联合主键 `(chunk_id,embedding_profile_id)`、不�
 `point_id`、状态扫描索引
 `(embedding_profile_id,index_status,updated_at)`，且 `updated_at`
 字段存在；其更新时间语义仍 PENDING。FileObject 已确认租户内同 SHA-256
-复用、不跨租户、不物化
-`ref_count`，并已确认有效引用口径及同行锁清理仲裁协议。所有
+复用、不跨租户；F43-A 已确认 `ref_count` 为所有保留版本引用数的物化投影，并已确认同行锁清理仲裁协议。所有
 DocumentVersion（包括非活动历史版本）只要仍保留，均构成有效引用。具体协议见本文件第
 9 节。
 
@@ -261,8 +262,9 @@ ACTIVE，实时权限必须服务层校验。
 
   media_type            VARCHAR(127)               否             否 无         检测 MIME；推导建议
 
-  storage_status        VARCHAR(24)                否             否 无         STAGING→AVAILABLE→DELETE_PENDING→DELETING→DELETED；主状态仲裁协议已确认，失败状态/重试字段与退避策略
-                                                                                PENDING
+  storage_status        VARCHAR(24)                否             否 无         AVAILABLE→DELETING→DELETED；过期清理重试由调度任务恢复
+
+  ref_count             INT                        否             否 0           F43-A：所有保留 DocumentVersion 引用数的事务投影；非负 CHECK 与清理索引
 
   created_at            DATETIME(3)                否             否 无         登记时间；推导建议
 
@@ -274,14 +276,15 @@ ACTIVE，实时权限必须服务层校验。
   ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 已确认租户内同 hash 复用、不跨租户；`(tenant_id,sha256)`
-是租户内唯一仲裁键。不物化 `ref_count`。所有仍保留的
+是租户内唯一仲裁键。`ref_count` 按 F43-A 物化所有仍保留的
 DocumentVersion（含非活动历史版本）均算有效引用。上传新增引用与清理
 claim 必须锁定同一 FileObject 行；仅 AVAILABLE
 允许新增引用；清理事务持锁重查有效引用，无引用才原子置
-DELETING。DELETING 禁止新增引用。清理失败保留原唯一行，禁止同 SHA
+DELETING。版本插入与计数增加同事务；Document 逻辑删除不减少引用；周期对账以保留版本关系为准并审计安全修复。DELETING 禁止新增引用。清理失败保留原唯一行，禁止同 SHA
 新建对象绕过；文件不存在视为删除成功；删除后 DB 写回失败时重试同一
-storage_key。清理完成后新上传重新仲裁，不复用正在删除的对象。失败状态字段、退避及人工补偿仍
-PENDING。原文件名归 Document/Version，不纳入此表。
+storage_key。物理删除成功后在事务中标记 DELETED 并写入唯一 STORAGE_BYTES 释放事实；账本消费由 S5-02 实现。原文件名归 Document/Version，不纳入此表。
+
+V7 辅助事实表 `file_storage_release_fact` 在物理删除成功后，与 FileObject `DELETED` 状态同事务插入。字段为 `id`、`tenant_id`、`file_object_id`、`released_bytes`、`fact_type`、`created_at`；`file_object_id` 唯一，保证同一物理文件只产生一次释放事实。该事件契约由 S2-02 写入，S5-02 账本消费。
 
 ### 4.7 Document
 
@@ -388,6 +391,20 @@ Document；旧版清理由异步流程处理。
   stage              VARCHAR(32)                 否             是 NULL       当前安全恢复阶段；与 status
                                                                               分离已确认
 
+  progress_percent   TINYINT UNSIGNED            否             否 0           V9：当前尝试的实际进度，0–100；任务成功时为100
+
+  active_resource_id CHAR(36) GENERATED           否             是 NULL       V8 生成列：QUEUED/RUNNING 时取 resource_id；与 resource_type 唯一
+                     ALWAYS ... STORED
+
+  cancel_requested   TINYINT                     否             否 0           V6：协作式取消标记
+
+  cancel_requested_by CHAR(36) CHARACTER SET      否             是 NULL       V6：取消操作者
+                      ascii COLLATE ascii_bin
+
+  cancel_requested_at DATETIME(3)                否             是 NULL       V6：取消请求时间
+
+  cancel_reason      VARCHAR(500)                 否             是 NULL       V6：取消原因
+
   priority           SMALLINT                    否             否 0 候选     调度优先级；必要性 PENDING
 
   available_at       DATETIME(3)                 否             否 无         可领取/退避到期时间；推导建议
@@ -419,7 +436,7 @@ Document；旧版清理由异步流程处理。
   updated_at         DATETIME(3)                 否             否 无         调度状态更新时间；推导建议
   -----------------------------------------------------------------------------------------------------------------
 
-索引候选 `(status,available_at,lease_expires_at,priority)` 与
+V8 生成列 `active_resource_id` 在状态为 QUEUED/RUNNING 时等于 `resource_id`，其它状态为 NULL；唯一键 `(resource_type,active_resource_id)` 仲裁同一资源的活动任务。调度索引为 `(status,available_at,lease_expires_at,priority)` 与
 `(tenant_id,status,created_at)`。没有普通 FK 校验多态
 resource；候选方案为保留多态字段并服务层校验，避免本轮新增实体。租户/资源类型强约束或关联表属
 PENDING，不在 17 实体基线加入。claim
@@ -760,7 +777,7 @@ TOKEN_REUSE）。改密/禁用撤销该用户全部 ACTIVE 行。
 ### 5.3 FileObject
 
 -   `(tenant_id,sha256)` 唯一，租户内去重，不跨租户复用。
--   不物化 `ref_count`。
+-   F43-A：`ref_count` 是所有保留 DocumentVersion 引用数的物化投影；以版本行关系为事实源。
 -   所有仍保留的 DocumentVersion（包括非活动历史版本）都是有效引用。
 -   `DocumentVersion(tenant_id,source_file_id)` 的复合 FK
     防止跨租户引用文件。
@@ -871,7 +888,7 @@ TOKEN_REUSE）。改密/禁用撤销该用户全部 ACTIVE 行。
 
   TenantMember/KBMember   INVITED → ACTIVE ↔ DISABLED/REVOKED                   请求时重新判权；重邀是否复用行/保留历史 PENDING
 
-  FileObject              STAGING → AVAILABLE → DELETE_PENDING → DELETING →     清理 claim 与新引用原子仲裁；外部文件操作幂等
+  FileObject              AVAILABLE → DELETING → DELETED                       ref_count=0 才可认领；外部文件操作可恢复
                           DELETED；失败进入 retryable failed 候选               
 
   Document                ACTIVE/PROCESSING/FAILED/DELETING/DELETED 候选        逻辑删除提交后立即停止检索；不要混入解析阶段
@@ -904,7 +921,7 @@ TOKEN_REUSE）。改密/禁用撤销该用户全部 ACTIVE 行。
 
 ### 8.1 引用计数
 
--   **已确认：不物化 `ref_count`。**
+-   **已确认：F43-A 将 `ref_count` 物化为所有保留 DocumentVersion 的引用计数；引用关系事实仍由版本行提供。**
 -   DocumentVersion 与 FileObject 的引用关系是唯一事实来源。
 -   所有仍保留的 DocumentVersion 均为有效引用，包括非活动历史版本。
 -   Document
@@ -913,8 +930,7 @@ TOKEN_REUSE）。改密/禁用撤销该用户全部 ACTIVE 行。
 
 ### 8.2 状态和仲裁原则
 
-主状态流转候选：`STAGING → AVAILABLE → DELETE_PENDING → DELETING → DELETED`。失败状态名称、重试字段、退避和人工补偿仍
-PENDING；但以下仲裁协议已经确认，不得再列为待确认：
+当前状态流转：`AVAILABLE → DELETING → DELETED`；清理认领使用锁内 `ref_count=0`，文件系统操作在锁外执行，成功后事务标记删除并写入释放事实；过期 DELETING 扫描负责重试。账本消费由 S5-02 实现。以下仲裁协议已经确认，不得再列为待确认：
 
 1.  上传先写临时对象并计算 SHA-256，以 `(tenant_id,sha256)` 唯一键仲裁。
 2.  创建 DocumentVersion 引用时，事务锁定对应 FileObject 行；只有
@@ -1075,7 +1091,7 @@ Codex 当前设计依据。
 
 ### 本轮明确已确认、不得重新询问
 
-1.  FileObject 不物化 `ref_count`。
+1.  FileObject 依据 F43-A 物化 `ref_count`，DocumentVersion 保留行是引用事实源。
 2.  所有仍保留的 DocumentVersion（包括非活动历史版本）均为 FileObject
     有效引用。
 3.  新增引用与清理 claim 锁同一 FileObject 行；仅 AVAILABLE

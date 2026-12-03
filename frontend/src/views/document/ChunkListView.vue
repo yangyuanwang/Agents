@@ -238,6 +238,7 @@ async function search() {
   const start = performance.now()
   try {
     results.value = await searchVectors({
+      knowledgeBaseId: knowledgeBaseId.value,
       query: form.query.trim(),
       topK: safeTopK.value
     })

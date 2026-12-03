@@ -20,16 +20,13 @@
 | [ADR-012](ADR-012-data-lifecycle-and-quota.md) | 数据生命周期与配额 | Accepted |
 | [ADR-013](ADR-013-capacity-and-performance.md) | 容量与性能目标 | Accepted（目标待压测） |
 | [ADR-014](ADR-014-uuid-char-storage.md) | MySQL UUID 字符存储 | Accepted |
+| [ADR-015](ADR-015-parsing-and-chunking.md) | 文档解析与切片参数 | Accepted（2026-12-03 定稿，参数为 V1.0 初始基线） |
+| [ADR-016](ADR-016-processing-task-lease.md) | 处理任务租约与 MySQL/Qdrant 一致性 | Accepted（2026-12-03 定稿，参数为 V1.0 初始基线） |
 | [ADR-017](ADR-017-tenant-create-requires-owner.md) | 创建租户必须指定首个 OWNER | Accepted |
 
-## Proposed 决策（待复核）
+## 补充决策定稿说明
 
-| ADR | 标题 | 状态 |
-|---|---|---|
-| [ADR-015](ADR-015-parsing-and-chunking.md) | 文档解析与切片参数 | Proposed：建议值未压测，需复核 |
-| [ADR-016](ADR-016-processing-task-lease.md) | 处理任务租约与 MySQL/Qdrant 一致性 | Proposed：建议值未压测，需复核 |
-
-ADR-015/016 用于承接 ADR-006/ADR-009 中标注 PENDING 的实现细节：先按推荐值把解析→切片→索引链路跑通并记录依据，复核通过后再转 Accepted；其中的数值和结论都不视为用户已确认的决策。
+ADR-015/016 承接 ADR-006/ADR-009 中标注 PENDING 的实现细节，已于 2026-12-03 随 [`../requirements/V1.0-final-baseline.md`](../requirements/V1.0-final-baseline.md) 定稿转为 Accepted。文中参数作为 V1.0 初始实施基线；压测、中文样本抽检和容量验证属于实施后验证，调整参数走配置变更与需求变更，不再回退为“待复核”。
 
 ## 记录规则
 

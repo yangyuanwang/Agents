@@ -91,6 +91,16 @@ public class ChunkService {
                 profile == null ? null : profile.getId().toString(), version.getErrorCode(), version.getErrorMessage());
     }
 
+    @Transactional(readOnly = true)
+    public String authorizedSource(UUID knowledgeBaseId, UUID documentId, UUID versionId, UUID chunkId) {
+        DocumentEntity document = requireDocument(knowledgeBaseId, documentId);
+        DocumentVersionEntity version = versions.selectById(versionId);
+        if (version == null || !documentId.equals(version.getDocumentId()) || !document.getTenantId().equals(version.getTenantId())) throw missing("Source not found");
+        ChunkEntity chunk = chunks.selectById(chunkId);
+        if (chunk == null || !versionId.equals(chunk.getDocumentVersionId())) throw missing("Source not found");
+        return chunk.getContent();
+    }
+
     @Transactional
     public ChunkDeleteResponse delete(UUID knowledgeBaseId, UUID chunkId) {
         ChunkEntity chunk = chunks.selectById(chunkId);

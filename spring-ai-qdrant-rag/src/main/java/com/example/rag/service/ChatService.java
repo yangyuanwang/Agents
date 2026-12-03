@@ -234,8 +234,7 @@ public class ChatService {
         if (!session.getTenantId().equals(document.getTenantId())) return null;
         if (!knowledgeBase.getId().equals(document.getKnowledgeBaseId())) return null;
         if (!session.getTenantId().equals(version.getTenantId())) return null;
-        if (version.getStatus() == null || "DELETED".equals(version.getStatus())
-                || "CANCELLED".equals(version.getStatus())) return null;
+        if (!"COMPLETED".equals(version.getStatus())) return null;
         if (document.getActiveVersionId() != null && !document.getActiveVersionId().equals(version.getId())) return null;
         if (expectedVersionId != null && !expectedVersionId.equals(version.getId())) return null;
         if (expectedDocumentId != null && !expectedDocumentId.equals(document.getId())) return null;

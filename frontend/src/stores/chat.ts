@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import { newId } from '@/utils/format'
-import type { ChatMessage, Conversation } from '@/types/domain'
+import type { ChatMessage, Conversation, ServerConversation, ServerConversationDetail } from '@/types/domain'
 
 const STORAGE_KEY = 'rag-admin.conversations'
 
@@ -13,8 +13,7 @@ function load(): Conversation[] {
       return []
     }
     const parsed = JSON.parse(raw) as Conversation[]
-    // 后端会话接口没实现之前，所有历史都只可能来自本地暂存。
-    return parsed.map((item) => ({ ...item, localOnly: true }))
+    return parsed.map((item) => ({ ...item, localOnly: !item.serverId }))
   } catch {
     return []
   }
@@ -100,6 +99,69 @@ export const useChatStore = defineStore('chat', () => {
     persist()
   }
 
+  function mergeServerConversations(items: ServerConversation[]) {
+    for (const item of items) {
+      const existing = conversations.value.find((entry) => entry.serverId === item.id)
+      if (existing) {
+        existing.title = item.title
+        existing.updatedAt = item.updatedAt
+        existing.serverKnowledgeBaseId = item.knowledgeBaseId
+        existing.localOnly = false
+        continue
+      }
+      conversations.value.push({
+        id: newId('server'), title: item.title, tenantId: item.tenantId,
+        createdAt: item.createdAt, updatedAt: item.updatedAt, messages: [],
+        localOnly: false, serverId: item.id, serverKnowledgeBaseId: item.knowledgeBaseId
+      })
+    }
+    persist()
+  }
+
+  function hydrateServerConversation(detail: ServerConversationDetail) {
+    const conversation = conversations.value.find((entry) => entry.serverId === detail.id)
+    if (!conversation) return
+    let previousQuestion = ''
+    conversation.messages = detail.messages.flatMap<ChatMessage>((item) => {
+      if (item.role === 'USER') {
+        previousQuestion = item.content
+        return [{ id: item.id, role: 'user' as const, content: item.content, createdAt: item.createdAt }]
+      }
+      if (item.role !== 'ASSISTANT') return []
+      const references = item.citations.map((citation) => ({
+        id: citation.chunkId,
+        content: citation.excerptSnapshot || '（该引用没有摘录）',
+        score: 0,
+        metadata: {
+          rank: citation.rank, documentId: citation.documentId,
+          documentVersionId: citation.documentVersionId, knowledgeBaseId: detail.knowledgeBaseId,
+          chunkId: citation.chunkId, documentTitle: citation.documentTitleSnapshot ?? '',
+          sourceLocator: citation.sourceLocator ?? ''
+        }
+      }))
+      return [{
+        id: item.id, role: 'assistant' as const, content: item.content, createdAt: item.createdAt,
+        references: references.length ? references : undefined,
+        referenceSource: references.length ? 'citation' as const : undefined,
+        question: previousQuestion
+      }]
+    })
+    conversation.title = detail.title
+    conversation.updatedAt = detail.updatedAt
+    conversation.serverKnowledgeBaseId = detail.knowledgeBaseId
+    conversation.localOnly = false
+    conversation.serverHistoryLoaded = true
+    persist()
+  }
+
+  function renameConversation(id: string, title: string) {
+    const conversation = conversations.value.find((item) => item.id === id)
+    if (!conversation) return
+    conversation.title = title
+    conversation.updatedAt = new Date().toISOString()
+    persist()
+  }
+
   function removeConversation(id: string) {
     conversations.value = conversations.value.filter((item) => item.id !== id)
     if (activeId.value === id) {
@@ -124,6 +186,9 @@ export const useChatStore = defineStore('chat', () => {
     addMessage,
     patchMessage,
     attachServerId,
+    mergeServerConversations,
+    hydrateServerConversation,
+    renameConversation,
     removeConversation,
     clearAll,
     persist

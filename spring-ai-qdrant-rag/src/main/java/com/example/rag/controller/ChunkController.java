@@ -31,6 +31,12 @@ public class ChunkController {
    AuthenticatedUser p=SecurityUtils.requireAuthenticated();
    access.requireKnowledgeBaseAccess(p.userId(),p.tenantId(),knowledgeBaseId,AccessControlService.KB_VIEWER);
    return service.list(knowledgeBaseId,id,versionId,page,size);}
+ @GetMapping("/knowledge-bases/{knowledgeBaseId}/documents/{documentId}/versions/{versionId}/chunks/{chunkId}/source")
+ public Map<String,Object> citationSource(@PathVariable UUID knowledgeBaseId,@PathVariable UUID documentId,@PathVariable UUID versionId,@PathVariable UUID chunkId){
+   AuthenticatedUser p=SecurityUtils.requireAuthenticated();
+   access.requireKnowledgeBaseAccess(p.userId(),p.tenantId(),knowledgeBaseId,AccessControlService.KB_VIEWER);
+   return Map.of("documentId",documentId,"versionId",versionId,"chunkId",chunkId,"content",service.authorizedSource(knowledgeBaseId,documentId,versionId,chunkId));
+ }
  @DeleteMapping("/chunks/{id}") public ChunkDeleteResponse delete(@PathVariable UUID id,@RequestParam UUID knowledgeBaseId){
    AuthenticatedUser p=SecurityUtils.requireAuthenticated();
    access.requireKnowledgeBaseAccess(p.userId(),p.tenantId(),knowledgeBaseId,AccessControlService.KB_EDITOR);

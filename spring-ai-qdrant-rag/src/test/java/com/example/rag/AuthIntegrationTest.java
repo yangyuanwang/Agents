@@ -78,7 +78,7 @@ class AuthIntegrationTest {
         if (isolatedDatabase == null) {
             try {
                 isolatedDatabase = TestDatabase.create("s1_02_auth_");
-                isolatedDatabase.applyV4Snapshot();
+                isolatedDatabase.applyCurrentSnapshot();
                 isolatedDatabase.flyway().baseline();
             } catch (Exception e) {
                 throw new IllegalStateException("Could not prepare isolated S1-02 MySQL schema", e);

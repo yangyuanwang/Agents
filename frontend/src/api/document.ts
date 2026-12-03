@@ -1,4 +1,4 @@
-import { request } from './http'
+import { http, request } from './http'
 
 export type DocumentStatus = 'ACTIVE' | 'UPLOADED' | 'PROCESSING' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'DELETED'
 
@@ -19,6 +19,13 @@ export interface DocumentVersion {
   activatedAt?: string | null
   errorCode?: string | null
   errorMessage?: string | null
+  taskStatus?: string | null
+  taskStage?: string | null
+  taskProgress?: number | null
+  taskAttempt?: number | null
+  taskMaxAttempts?: number | null
+  taskErrorCode?: string | null
+  taskErrorMessage?: string | null
 }
 
 export interface DocumentRecord {
@@ -108,6 +115,21 @@ export function getDocumentVersion(documentId: string, versionId: string): Promi
   return request<DocumentVersion>({ method: 'get', url: `/documents/${documentId}/versions/${versionId}`, silent: true })
 }
 
+export function readAuthorizedChunkSource(knowledgeBaseId: string, documentId: string, versionId: string, chunkId: string): Promise<{ documentId: string; versionId: string; chunkId: string; content: string }> {
+  return request({ method: 'get', url: `/knowledge-bases/${knowledgeBaseId}/documents/${documentId}/versions/${versionId}/chunks/${chunkId}/source`, silent: true })
+}
+
+export async function downloadDocumentVersion(params: { knowledgeBaseId: string; documentId: string; versionId: string; fileObjectId: string }): Promise<void> {
+  const response = await http.get(`/files/${params.fileObjectId}/download`, { params: { knowledgeBaseId: params.knowledgeBaseId, documentId: params.documentId, versionId: params.versionId }, responseType: 'blob', silent: true })
+  const blob = new Blob([response.data], { type: String(response.headers['content-type'] ?? '') })
+  const disposition = String(response.headers['content-disposition'] ?? '')
+  const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+  const filename = encoded ? decodeURIComponent(encoded) : `document-${params.versionId}`
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a'); anchor.href = url; anchor.download = filename; anchor.click()
+  URL.revokeObjectURL(url)
+}
+
 export function createDocumentVersion(
   documentId: string,
   payload: { fileObjectId: string; originalFilename: string }
@@ -117,6 +139,18 @@ export function createDocumentVersion(
 
 export function setActiveDocumentVersion(documentId: string, versionId: string): Promise<DocumentRecord> {
   return request<DocumentRecord>({ method: 'put', url: `/documents/${documentId}/active-version`, data: { versionId }, silent: true })
+}
+
+export function cancelDocumentVersion(documentId: string, versionId: string, reason: string): Promise<{ versionId: string; cancellationRequested: boolean }> {
+  return request({ method: 'post', url: `/documents/${documentId}/versions/${versionId}/cancel`, data: { reason }, silent: true })
+}
+
+export function retryDocumentVersion(documentId: string, versionId: string): Promise<DocumentVersion> {
+  return request({ method: 'post', url: `/documents/${documentId}/versions/${versionId}/retry`, silent: true })
+}
+
+export function retryDocumentVersionCleanup(knowledgeBaseId: string, documentId: string, versionId: string): Promise<{ versionId: string; cleanupQueued: boolean }> {
+  return request({ method: 'post', url: `/documents/knowledge-bases/${knowledgeBaseId}/documents/${documentId}/versions/${versionId}/cleanup-retry`, silent: true })
 }
 
 export interface ChunkRecord {

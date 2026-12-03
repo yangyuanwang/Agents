@@ -1,12 +1,14 @@
 # 架构落地阶段与任务路线
 
-本计划以 Accepted ADR（当前 ADR-001 至 ADR-014）为目标基线；Accepted 表示已确认，不表示实施完成。ADR-015/ADR-016 是实现过程中按推荐值落地的 **Proposed** 记录，需复核后才转 Accepted。未决事项必须按 ADR 标为 PENDING，不能由开发自行填补。当前代码实现状态见 [`../architecture/README.md`](../architecture/README.md)。
+**V1.0 需求与验收以 [`../requirements/V1.0-final-baseline.md`](../requirements/V1.0-final-baseline.md) 为准（2026-12-03 定稿）。** 本文保留阶段划分，旧 PENDING/Proposed 描述为历史。
+
+本计划以 Accepted ADR（ADR-001 至 ADR-017）为目标基线；Accepted 表示已确认，不表示实施完成。ADR-015/016 已于 2026-12-03 定稿为 Accepted，参数作为初始实施基线。当前代码实现状态见 [`../architecture/README.md`](../architecture/README.md)。
 
 ## 阶段 0：决策与架构基线（文档已完成）
 
-- ADR-001 至 ADR-013 已正式整理为 Accepted，ADR-014（MySQL UUID 字符存储）为 Accepted；ADR-015/016 处于 Proposed。
-- 一致性分析 C1-C5 已协调为实现约束或保留 PENDING，详见 [`../architecture/consistency-analysis.md`](../architecture/consistency-analysis.md)。
-- 数据库文档仍是逻辑模型草案，不是最终 ER/DDL。
+- ADR-001 至 ADR-017 均为 Accepted；ADR-015/016 于 2026-12-03 定稿。
+- 一致性分析 C1-C5 的实现选择已由 V1.0 定稿，剩余为技术验证，详见 [`../architecture/consistency-analysis.md`](../architecture/consistency-analysis.md)。
+- 数据库 V1–V9 已建立；V10+ 为设计草案，不是已执行 DDL。
 
 ## 阶段 1：基础工程与认证授权（✅ 核心已实现，2026-11-29）
 
@@ -14,7 +16,7 @@
 - ✅ 租户与 KB 授权上下文：全部业务 API 从 JWT Principal 解析身份（`AccessControlService` 每请求实时校验），请求参数中的 tenantId/userId 已删除；KB 成员授权（NEW-KB-1）落地；OWNER/ADMIN/MEMBER 与 KB_ADMIN/EDITOR/VIEWER 两层取交集（DR-06/07 产品决策）。
 - ✅ 租户/成员/SYSTEM_ADMIN 管理面（NEW-TEN-1..3、`/api/admin/users`）：slug 唯一、一次性邀请令牌、最后 OWNER 保护、单事务 OWNER 转让、一次性初始密码、部署引导（`BOOTSTRAP_ADMIN_*`）。
 - ✅ ADR-010 envelope `{code,message,data,traceId}`（新增接口）+ TraceIdFilter + ErrorCode/BusinessException；旧接口响应格式不变。
-- ⚠️ 未完成：审计落库（audit_log 表就绪但未写入）、生产级 IP 限流、Actuator 生产暴露收紧、refresh 令牌清理任务。
+- ⚠️ 未完成：审计查询与完整动作字典（部分管理动作已写 audit_log）、生产级 IP 限流、Actuator 生产暴露收紧、refresh 令牌清理任务。
 - 前置已按 DR-01~07 关闭；实现证据见 [`../requirements/README.md`](../requirements/README.md) 验证边界。
 
 ## 阶段 2：MySQL 业务模型与知识库管理
@@ -27,10 +29,10 @@
 ## 阶段 3：文件、文档版本和任务
 
 - 实现本地文件适配器及受控对象 key；文档 API/版本状态和 MySQL ProcessingTask。 ✅ 已实现（`LocalFileStorage`、`/api/files/upload`、documents/versions API、`processing_task`）。
-- 实现 Worker 定时领取、lease/恢复、幂等及受控重试。 ✅ 已实现（`DocumentProcessingWorker` + 租约 SQL；参数为 ADR-016 待复核建议值）。
+- 实现 Worker 定时领取、lease/恢复、幂等及受控重试。 ✅ 已实现（`DocumentProcessingWorker` + 租约 SQL；参数为 ADR-016 定稿初始值）。
 - 处理失败后的重试与人工重索引已可用（`POST /api/chunks/{id}/reindex`、任务重放幂等）；⚠️ 取消入口、超时抢占后的告警与人工补偿仍缺。
 - 前置：SHA-256 复用、引用关系、物理清理时机前需关闭 ADR-005 PENDING。
-- 区分 Document 资源状态、DocumentVersion 产物状态和 ProcessingTask 执行状态；✅ 代码已按三层落值，⚠️ 枚举转移需评审（ADR-015/016 为 Proposed）。
+- 区分 Document 资源状态、DocumentVersion 产物状态和 ProcessingTask 执行状态；✅ 代码已按三层落值，状态枚举已由 V1.0 定稿，⚠️ 仅 RUNNING 协作式取消待实现。
 
 ## 阶段 4：解析、切片和 Qdrant 索引
 
@@ -61,8 +63,8 @@
 ### 后续阶段处理
 
 - [ ] **认证与租户/知识库授权**：按 ADR-001～003 落实 Spring Security + JWT、可信身份上下文和 KB 角色校验。实施前由负责人确认 Token 生命周期、系统管理员边界及 KB role matrix；当前客户端传入的 `tenantId`、`knowledgeBaseId` 不是授权边界。
-- [ ] **复核 ADR-015（解析与切片）**：使用代表性中文工业文档评估 PDF/DOCX 顺序、切片质量与检索效果，再决定是否接受/调整目标长度、重叠、上限等 Proposed 参数。当前单份 Markdown 成功不等于参数已压测或 ADR 已 Accepted。
-- [ ] **复核 ADR-016（任务租约与一致性）**：对并发领取、租约过期、Worker 崩溃、Qdrant 不可用、重试退避及删除竞争进行故障/压力验证，再决定是否接受/调整 Proposed 参数。
+- [ ] **验证 ADR-015 参数**：使用代表性中文工业文档评估 PDF/DOCX 顺序、切片质量与检索效果；参数已定稿为初始基线，验证结果用于调优而非重新确认需求。
+- [ ] **验证 ADR-016 参数**：对并发领取、租约过期、Worker 崩溃、Qdrant 不可用、重试退避及删除竞争进行故障/压力验证；参数已定稿，验证结果用于调优。
 - [ ] **确认未激活版本检索规则**：当 `active_version_id IS NULL` 时当前门禁允许已索引版本参与检索；是否要求仅检索活动版本仍为 PENDING，需产品/负责人确认，不由实现自行定规则。
 - [ ] **处理任务失败可观测性**：评估将首轮失败原因/error_code 持久化到 `processing_task.checkpoint` 或专用字段的方案；当前某次重试成功记录未保留首错原因，排障依赖应用日志。确定字段前不得直接修改数据库结构。
 - [ ] **生命周期和一致性补齐**：明确文档逻辑删除后 `DocumentVersion` 状态/`retired_at`、FileObject 引用清理、失败补偿与 MySQL/Qdrant 周期对账策略；当前验证只证明该次任务路径，不代表完整清理治理已完成。

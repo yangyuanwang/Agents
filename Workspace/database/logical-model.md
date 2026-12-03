@@ -1,6 +1,6 @@
 # Agent RAG 系统数据库逻辑模型（评审稿）
 
-状态：**逻辑模型已完成本轮确认；不是最终字段设计或 DDL。** 依据 ADR-001 至 ADR-013 和用户本轮确认结果。六项已确认的逻辑选择见本文件第 1 节；具体字段、唯一约束、索引、外键实现、状态枚举和运维参数仍按文中标注 **PENDING**。数据库暂按 MySQL 思考；MySQL 版本和迁移工具未定。不代表相关实体表已经存在，也不构成数据库实施授权。
+状态：**逻辑模型；不是最终字段设计或 DDL。** 依据 ADR-001 至 ADR-017 和 V1.0 定稿。六项已确认的逻辑选择见本文件第 1 节；状态枚举、权限矩阵、保留期和配额已由 [`../requirements/V1.0-final-baseline.md`](../requirements/V1.0-final-baseline.md) 关闭，文中旧 **PENDING** 仅作历史。数据库为 MySQL 8.0.16+，迁移使用 Flyway；不代表相关实体表已经存在，也不构成数据库实施授权。
 
 ## 1. 设计边界与原则
 
@@ -19,7 +19,7 @@
 
 1. **ChunkVector：** 独立逻辑实体并采用独立数据库表；具体字段、唯一约束和索引留待字段评审。
 2. **Profile/Collection：** 一个不可变 EmbeddingProfile 对应一个 Qdrant Collection；模型配置变化创建新的 Profile 和 Collection；不支持同一 Profile 下多个并行 Collection Generation，也不增加该 Generation 实体。
-3. **FileObject：** 同一租户内 SHA-256 相同的文件复用同一 FileObject 和物理文件，不跨租户复用；DocumentVersion 引用是文件引用关系基础；`ref_count` 是否物化仍 PENDING。
+3. **FileObject：** 同一租户内 SHA-256 相同的文件复用同一 FileObject 和物理文件，不跨租户复用；DocumentVersion 引用是文件引用关系事实源；F43-A 已确认 `ref_count` 作为该事实的物化投影。
 4. **DocumentVersion 租户字段：** 冗余保存非独立修改的 `tenant_id`，使用组合外键约束租户归属；具体组合键、外键及 ORM 映射留待字段评审。
 5. **状态职责：** Document、DocumentVersion、ProcessingTask、ChunkVector、FileObject 分别承担各自状态；ProcessingTask 的 `status` 与 `stage` 分开。Worker lease 过期允许重新领取，并以幂等方式恢复；取消、超时、人工重试和补偿分别设计。具体枚举和执行参数仍 PENDING。
 6. **Chat/Citation：** 保留必要历史快照（例如文档标题和必要摘要），但不授予源文件或 Chunk 原文访问权；每次读源文件、Chunk 原文或下载都重新校验当前权限与文档状态。快照字段、脱敏、保留期限和删除策略仍 PENDING。
@@ -173,7 +173,7 @@ FileObject 与 Document/DocumentVersion 业务身份分离。FileObject 记录�
 | delete_requested_at | DATETIME(3) | 是 | NULL | INDEX 候选 | 物理清理请求时间 |
 | deleted_at | DATETIME(3) | 是 | NULL | — | 物理删除完成时间 |
 
-同租户 SHA-256 复用语义已确认，但物理唯一约束的实现方式、已删除对象的 hash 再上传行为和 `storage_status` 枚举仍待字段评审。不得使用全局跨租户 hash 去重。当前不预置 `ref_count` 字段；是否物化 PENDING。
+同租户 SHA-256 复用语义已确认；F43-A 已确认 `ref_count` 按所有保留 DocumentVersion 引用计数物化。已删除对象的 hash 再上传行为仍待决策，不得使用全局跨租户 hash 去重。
 
 ### 4.7 Document
 
@@ -478,7 +478,7 @@ ChunkVector 独立逻辑实体和独立数据库表已经确认，不再作为�
 | DocumentVersion | 版本产物处理结果与可用性 | 新版未完成时旧 active version 继续可检索；具体枚举 PENDING |
 | ProcessingTask | 任务执行状态与单独的处理 stage | lease 过期可重新领取并以幂等方式恢复已确认；状态枚举和取消/超时/人工重试/补偿细节 PENDING |
 | ChunkVector | 指定 Chunk 在指定 Profile 下的索引状态，独立表已确认 | 状态枚举与重试/删除细节 PENDING；Qdrant point 清理失败不能直接将 Document 恢复可用 |
-| FileObject | 物理文件状态和清理生命周期 | 状态枚举、并发协议和 `ref_count` 物化与否 PENDING；与 Document 逻辑删除分离 |
+| FileObject | 物理文件状态和清理生命周期 | F43-A `ref_count` 物化、保留版本引用口径与同行锁仲裁已确认；与 Document 逻辑删除分离 |
 
 ADR-009 阶段 `UPLOADED/QUEUED/PARSING/CHUNKING/EMBEDDING/INDEXING/COMPLETED/FAILED/CANCELLED` 不可全部复用为 Document 状态。至少需区分：UPLOADED 更接近资源/版本接收，处理阶段归 Task stage，执行结果归 Task.status，版本检索可用性归 DocumentVersion。最终映射由状态机评审决定。
 
@@ -515,7 +515,7 @@ Citation 的 `message_id` 精确定位产生引用的消息；`document_id + doc
 | Access/Refresh token 生命周期、刷新、撤销 | User 凭证/撤销版本或 Token 表是否需要；本模型不强加 RefreshToken 表。 |
 | KB_ADMIN/EDITOR/VIEWER 权限矩阵 | KnowledgeBaseMember.role 枚举、权限查询和索引。 |
 | 系统级管理员边界 | 是否需要全局角色/系统管理员关联；当前不在 User.role 上预定字段。 |
-| FileObject 引用计数与并发协议 | `ref_count` 是否物化、同 hash 对象处于删除流程时上传如何协调、物理唯一索引怎样处理软删除行。 |
+| FileObject 引用计数与并发协议 | F43-A 已确认物化计数和同行锁仲裁；同 hash 对象处于删除流程时重传如何处理仍待决。 |
 | 任务超时、取消、人工重试、补偿 | ProcessingTask 状态、deadline、attempt、父子任务/补偿关联字段。 |
 | SSE 续传/重复事件 | ChatMessage event sequence/cursor 或独立 ChatEvent 表；当前没有强加事件表。 |
 | Chat/引用删除及保留 | `deleted_at`/purge timestamps、已确认的必要 Citation 快照具体字段/脱敏/期限和级联行为。 |
@@ -528,7 +528,7 @@ Citation 的 `message_id` 精确定位产生引用的消息；`document_id + doc
 ## 10. 设计风险
 
 - MySQL 与 Qdrant/文件系统无共同事务，必须设计幂等操作与对账；逻辑删除即时屏蔽不能寄希望于物理清理成功。
-- 文件复用关系已确认；按 `(tenant_id,sha256)` 建物理唯一索引仍需明确软删除对象的唯一语义和并发协调，`ref_count` 是否物化未定。
+- 文件复用关系已确认；F43-A 已确认引用计数物化、历史版本引用及并发清理仲裁；已删除对象的 hash 重传语义仍待决。
 - ChunkVector 独立表已确认；需在字段评审确定其字段/唯一约束，并确保任务重试和清理能对账。不得恢复 Chunk 单一 point/profile 字段设计。
 - 一个 Profile 对应一个 Collection、同 Profile 多 generation 不支持已确认；但迁移期间不同 Profile 的增量同步/水位/切换和旧集合保留时长仍未定。
 - KnowledgeBase 的 active Profile 是 ADR-007 的逻辑要求；若没有唯一可解析指针，检索可能混读新旧向量空间。
@@ -543,7 +543,7 @@ Citation 的 `message_id` 精确定位产生引用的消息；`document_id + doc
 
 1. 17 个逻辑实体划分保持不变；字段、类型、组合唯一键/外键与索引进入逐项字段评审。
 2. ChunkVector 独立实体和独立表、每 Profile 一 Collection、禁止同 Profile 多 generation 已确认；Point ID 的物理冗余存储与键索引仍待评审。
-3. FileObject 同租户 hash 复用已确认；ref_count、hash 唯一索引对软删除行的语义、并发上传/清理协议 PENDING。
+3. FileObject 同租户 hash 复用与 F43-A ref_count/同行锁清理协议已确认；已删除对象的 hash 唯一索引重传语义仍 PENDING。
 4. DocumentVersion.tenant_id 冗余且创建时固定已确认；组合 FK/唯一键与 ORM 映射 PENDING。
 5. 五类对象状态职责、lease 过期重领和幂等恢复已确认；具体状态机与重试/补偿参数 PENDING。
 6. 必要 Citation 快照及每次访问源内容重新鉴权已确认；字段、脱敏、保留期限和删除策略 PENDING。

@@ -5,7 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import MarkdownView from '@/components/MarkdownView.vue'
 import SearchResultList from '@/components/SearchResultList.vue'
 import { isApiError } from '@/api/http'
-import { createConversation, streamChat } from '@/api/chat'
+import { createConversation, fetchConversation, listConversations, removeConversation as removeServerConversation, streamChat, updateConversationTitle } from '@/api/chat'
 import { listKnowledgeBases } from '@/api/knowledge'
 import { searchVectors } from '@/api/vector'
 import { useChatStore } from '@/stores/chat'
@@ -36,7 +36,10 @@ const kbError = ref('')
 let controller: AbortController | null = null
 const scroller = ref<HTMLElement | null>(null)
 
-const active = computed<Conversation | undefined>(() => chat.active)
+const active = computed<Conversation | undefined>(() =>
+  chat.active?.tenantId === tenant.tenantId ? chat.active : undefined
+)
+const visibleConversations = computed(() => chat.sorted.filter((item) => item.tenantId === tenant.tenantId))
 const messages = computed<ChatMessage[]>(() => active.value?.messages ?? [])
 
 const modeTip = computed(() => {
@@ -60,6 +63,10 @@ const modeTip = computed(() => {
 
 function canSend(): boolean {
   return draft.value.trim().length > 0 && !streaming.value
+}
+
+function errorMessage(error: unknown): string {
+  return isApiError(error) ? error.message : error instanceof Error ? error.message : String(error)
 }
 
 async function loadKnowledgeBases() {
@@ -113,7 +120,7 @@ async function runRetrieve(conversationId: string, question: string) {
   chat.addMessage(conversationId, placeholder)
 
   try {
-    const results = await searchVectors({ query: question, topK: config.topK })
+    const results = await searchVectors({ knowledgeBaseId: knowledgeBaseId.value, query: question, topK: config.topK })
     // 命中片段里把提问关键词加粗（**词** 由 MarkdownView 渲染成 <strong>），便于肉眼核对召回原因。
     const keywords = questionKeywords(question)
     const lines: string[] = []
@@ -170,6 +177,7 @@ function citationResults(citations: ChatCitationEvent[]): VectorSearchResult[] {
         rank: item.rank,
         documentId: item.documentId,
         documentVersionId: item.documentVersionId,
+        knowledgeBaseId: knowledgeBaseId.value,
         documentTitle: item.documentTitleSnapshot ?? '',
         sourceLocator: item.sourceLocator ?? ''
       }
@@ -331,14 +339,48 @@ async function newConversation() {
 
 async function switchConversation(id: string) {
   chat.activeId = id
+  const selected = chat.conversations.find((item) => item.id === id)
+  if (selected?.serverId) {
+    try {
+      const detail = await fetchConversation(selected.serverId)
+      chat.hydrateServerConversation(detail)
+      if (detail.messages.length > 0) mode.value = 'generate'
+    } catch (error) {
+      ElMessage.error(`加载服务端会话失败：${errorMessage(error)}`)
+    }
+  }
   await scrollToBottom()
+}
+
+async function loadServerConversations() {
+  if (!tenant.tenantId) return
+  let selected: Conversation | undefined
+  try {
+    const page = await listConversations({ page: 1, size: 50 })
+    chat.mergeServerConversations(page.items.filter((item) => item.tenantId === tenant.tenantId))
+    if (!visibleConversations.value.some((item) => item.id === chat.activeId)) {
+      chat.activeId = visibleConversations.value[0]?.id ?? ''
+    }
+    selected = visibleConversations.value.find((item) => item.id === chat.activeId)
+  } catch (error) {
+    ElMessage.error(`加载服务端会话列表失败：${errorMessage(error)}`)
+    return
+  }
+  if (selected?.serverId) {
+    try {
+      const detail = await fetchConversation(selected.serverId)
+      chat.hydrateServerConversation(detail)
+    } catch (error) {
+      ElMessage.error(`加载服务端会话详情失败：${errorMessage(error)}`)
+    }
+  }
 }
 
 async function removeConversation(target: Conversation) {
   try {
     await ElMessageBox.confirm(
       target.serverId
-        ? `删除本地会话「${target.title}」？服务端会话和消息不会删除（DELETE /api/conversations 尚未实现）。`
+        ? `删除会话「${target.title}」？服务端会话、消息与引用将一并逻辑删除，立即不可恢复。`
         : `删除会话「${target.title}」？该记录只存在浏览器本地。`,
       '确认删除',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
@@ -346,7 +388,46 @@ async function removeConversation(target: Conversation) {
   } catch {
     return
   }
+  if (target.serverId) {
+    try {
+      await removeServerConversation(target.serverId)
+    } catch (error) {
+      ElMessage.error(`删除服务端会话失败：${errorMessage(error)}`)
+      return
+    }
+  }
   chat.removeConversation(target.id)
+}
+
+async function renameConversation(target: Conversation) {
+  const currentTitle = target.title === '新会话' ? '' : target.title
+  let value: string
+  try {
+    const result = await ElMessageBox.prompt('请输入新的会话标题（1..255 字符）', '重命名会话', {
+      inputValue: currentTitle,
+      inputValidator: (input) => {
+        const trimmed = input.trim()
+        return trimmed.length > 0 && trimmed.length <= 255 ? true : '标题长度须为 1..255 字符'
+      },
+      confirmButtonText: '确定',
+      cancelButtonText: '取消'
+    })
+    value = result.value.trim()
+  } catch {
+    return
+  }
+  if (target.serverId) {
+    try {
+      const updated = await updateConversationTitle(target.serverId, value)
+      chat.renameConversation(target.id, updated.title)
+    } catch (error) {
+      ElMessage.error(`重命名服务端会话失败：${errorMessage(error)}`)
+      return
+    }
+  } else {
+    chat.renameConversation(target.id, value)
+  }
+  ElMessage.success('会话已重命名')
 }
 
 function contentOf(message: ChatMessage): string {
@@ -360,6 +441,10 @@ watch(
   () => tenant.tenantId,
   () => {
     void loadKnowledgeBases()
+    void loadServerConversations()
+    if (!visibleConversations.value.some((item) => item.id === chat.activeId)) {
+      chat.activeId = visibleConversations.value[0]?.id ?? ''
+    }
   }
 )
 
@@ -380,7 +465,11 @@ watch(mode, (value) => {
 })
 
 onMounted(() => {
+  if (!visibleConversations.value.some((item) => item.id === chat.activeId)) {
+    chat.activeId = visibleConversations.value[0]?.id ?? ''
+  }
   void loadKnowledgeBases()
+  void loadServerConversations()
 })
 
 onBeforeUnmount(() => {
@@ -398,15 +487,15 @@ onBeforeUnmount(() => {
 
       <div class="chat-side__label">
         会话记录
-        <el-tooltip content="侧栏列表仍保存在浏览器 localStorage；生成模式首次发送会创建服务端会话，消息与引用写入 MySQL。">
-          <el-tag size="small" type="warning" effect="plain">本地列表</el-tag>
+        <el-tooltip content="生成会话及 Citation 快照从服务端读取；支持改名与删除，仅检索会话仍保存在当前浏览器。">
+          <el-tag size="small" type="success" effect="plain">服务端 + 本地</el-tag>
         </el-tooltip>
       </div>
 
       <el-scrollbar class="chat-side__list">
-        <el-empty v-if="chat.sorted.length === 0" description="还没有会话" :image-size="60" />
+        <el-empty v-if="visibleConversations.length === 0" description="还没有会话" :image-size="60" />
         <div
-          v-for="item in chat.sorted"
+          v-for="item in visibleConversations"
           :key="item.id"
           class="chat-item"
           :class="{ 'is-active': item.id === chat.activeId }"
@@ -417,7 +506,10 @@ onBeforeUnmount(() => {
             <span>{{ formatClock(item.updatedAt) }}</span>
             <span>{{ item.messages.length }} 条</span>
             <el-tag v-if="item.serverId" size="small" type="success" effect="plain">服务端</el-tag>
-            <el-button text size="small" @click.stop="removeConversation(item)">
+            <el-button text size="small" title="重命名会话" @click.stop="renameConversation(item)">
+              <el-icon><EditPen /></el-icon>
+            </el-button>
+            <el-button text size="small" title="删除会话" @click.stop="removeConversation(item)">
               <el-icon><Delete /></el-icon>
             </el-button>
           </div>

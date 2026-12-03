@@ -5,6 +5,8 @@
 `physical-design.md` 为准；业务实体与逻辑关系以 `logical-model.md`
 为准。UUID 字符存储见 ADR-014；其他 ADR 状态不由本文改变。
 
+> 2026-12-03 更新：V1.0 业务规则、状态名、配额与保留期以 [`../requirements/V1.0-final-baseline.md`](../requirements/V1.0-final-baseline.md) 为准。本文早于定稿的 PENDING 已被该文件关闭；仅剩目标 MySQL 能力、Flyway 路径、索引/EXPLAIN 等技术验证事项。
+
 ## 1. 已确认的架构决策
 
 ### 1.1 身份、租户与权限
@@ -20,7 +22,7 @@
 ### 1.2 认证
 
 -   Spring Security + JWT；用户名或邮箱 + 密码。
--   Access/Refresh Token 时效、轮换撤销、密码哈希算法参数仍 PENDING。
+-   Access 15 分钟、Refresh 30 天轮换；Argon2id；失败 10 次锁定 15 分钟；详见定稿 FR-AUTH。
 -   密码/token 不写日志。
 
 ### 1.3 Qdrant 与 EmbeddingProfile
@@ -45,7 +47,7 @@
     不暴露本地物理路径。
 -   支持 PDF、DOCX、TXT、Markdown。
 -   同租户 SHA-256 相同内容复用同一 FileObject/物理文件；跨租户不复用。
--   不物化 ref_count。
+-   V5 起物化 `file_object.ref_count` 作为引用计数缓存；有效性仍以清理事务锁定行后复核“所有仍保留 DocumentVersion”为准，计数不得单独作为删除依据。
 -   所有仍保留的 DocumentVersion（含非活动历史版本）均为有效引用。
 -   上传新增引用与清理 claim 锁同一 FileObject 行；仅 AVAILABLE
     允许新增引用。
@@ -64,7 +66,7 @@
 -   自然联合主键 `(chunk_id,embedding_profile_id)`。
 -   不保存独立 `point_id`，由 chunk_id 按统一 UUID 编码派生。
 -   状态扫描索引 `(embedding_profile_id,index_status,updated_at)`。
--   `updated_at` 字段存在已确认；更新时间语义 PENDING。
+-   `updated_at` 在索引状态或错误字段变化时更新；仅心跳/租约变化不更新。
 
 ### 1.6 DocumentVersion、Chunk、Citation
 
@@ -77,8 +79,7 @@
 -   Chunk 与 DocumentVersion、Citation 与 Document/Version/Chunk
     的复合来源链约束见 `physical-design.md`。
 -   Chat/Citation 不为增加 FK 而盲目添加 scope 冗余字段。
--   Citation 保留必要历史快照；快照字段、脱敏、保留期限
-    PENDING。源文件和 Chunk 原文访问始终重新授权。
+-   Citation 保留必要历史快照（标题、版本、片段、来源），不赋正文读取权；随会话保留 30 天后物理清理。源文件和 Chunk 原文访问始终重新授权。
 
 ### 1.7 任务、事务与异步
 
@@ -126,53 +127,40 @@
     -   Citation `message_id` → ChatMessage `id`
 5.  FileObject:
     -   `(tenant_id,sha256)` 唯一
-    -   不物化 ref_count；有效引用以所有仍保留 DocumentVersion 为准
+    -   `ref_count` 为 V5 物化缓存；删除前仍须以所有仍保留 DocumentVersion 复核
     -   上传引用创建与清理 claim 使用同一行锁/状态仲裁
 
 ## 3. 仍然 PENDING 的事项
 
-### 3.1 认证与授权
+### 3.1 认证与授权（已关闭）
 
--   Access/Refresh Token 时效、轮换、撤销与登出策略。
--   密码哈希算法/参数。
--   KB 角色枚举、权限矩阵、系统管理员边界。
--   动态授权细节与审计要求。
+-   Access/Refresh Token 时效、轮换、撤销与登出策略已定稿，见 FR-AUTH-01..09。
+-   密码哈希 Argon2id，参数由安全配置管理。
+-   KB 角色 KB_ADMIN/EDITOR/VIEWER 与权限矩阵已定稿，见定稿第 2 节；SYSTEM_ADMIN 默认不读租户正文。
+-   动态授权每请求执行，关键动作写审计。
 
-### 3.2 数据库实现
+### 3.2 数据库实现（仅剩技术验证）
 
--   MySQL 版本、迁移工具、MyBatis/JDBC/JPA 的最终数据访问方式。
--   UUID 使用 CHAR(36) 的存储约定见 ADR-014；Java 应用仍使用 UUID 类型。
--   CHECK、复合 FK、索引长度、ON DELETE/ON UPDATE 在目标 MySQL
-    的能力和最终行为。
--   所有字段长度、字符集、排序规则、时间精度及具体状态枚举。
--   Document 活动版本循环 FK 的迁移创建顺序（设计上后置添加已确定，DDL
-    语法仍需验证）。
--   Profile SYSTEM/TENANT OR 引用规则的数据库物理表达。
--   FileObject
-    清理失败状态/错误字段、退避、租约、人工补偿字段及时间列精确定义。
--   FileObject `storage_key` 唯一范围、SHA-256 物理编码、MIME 字段长度。
--   ChunkVector `updated_at` 更新时间语义、状态枚举、错误字段取舍。
--   ProcessingTask claim SQL、重试上限、租约时长、checkpoint
-    格式、任务类型枚举。
--   ChatMessage STREAMING 状态、断线恢复、SSE 持久化粒度。
--   Citation 快照字段、脱敏、保留和删除策略。
--   TenantQuota 配额种类、单位、周期、扣减与重算规则。
--   AuditLog action 字典、保留期限、脱敏策略。
--   FK 删除行为、索引按实际 SQL/EXPLAIN 的最终验证。
+-   MySQL 8.0.16+、Flyway、MyBatis-Plus 已确定；目标环境版本以 `flyway_schema_history` 为准。
+-   UUID CHAR(36) ascii_bin 见 ADR-014；Java 使用 UUID。
+-   状态枚举已按定稿第 5 节确定；字段长度、字符集、时间精度按 V1–V15 迁移统一。
+-   待实测：生成列、CHECK、复合 FK、索引长度、ON DELETE/ON UPDATE 在目标 MySQL 的行为。
+-   待实测：Document 活动版本循环 FK 的后置添加顺序。
+-   待实测：Profile SYSTEM/TENANT 的 CHECK 表达；FileObject 清理字段、退避与租约；ChunkVector 错误字段；ProcessingTask claim SQL；ChatMessage STREAMING；配额账本唯一键。
+-   FK 删除行为与索引按实际 SQL/EXPLAIN 最终验证。
 
-### 3.3 跨系统和运行参数
+### 3.3 跨系统和运行参数（已定稿）
 
--   Profile 迁移增量同步水位、失败回滚、验证阈值、旧 Collection 保留期。
--   文件清理宽限期、orphan 对账频率、最大文件大小。
--   Chat/文件/向量/审计保留与归档策略。
--   ADR-013 容量目标的压力测试与性能验证。
--   联合备份恢复演练与对账告警。
+-   Embedding 迁移：全量重嵌、冻结内容写、墓碑、数量/抽样/评估校验、7 天补差回滚、旧 Collection 7 天后清理。
+-   文件清理宽限 24 小时、孤儿对账每日、最大文件 50 MiB（可配置）。
+-   保留期：Chat 30 天、审计 365 天、评估 180 天、生成事件 24 小时、用量事件 90 天、配额账本 24 个月。
+-   待验证：ADR-013 容量目标压测、联合备份恢复演练与对账告警。
 
 ## 4. 决策使用规则
 
 -   本文件的已确认项不得被 Codex 重新询问或降级为 PENDING。
 -   `physical-design.md` 是物理字段、关系、键和索引的唯一正文。
 -   `logical-model.md` 是逻辑实体和业务关系基准。
--   ADR-001 至 ADR-013 保持原 Accepted 状态；本文不替代 ADR。
+-   ADR-001 至 ADR-017 均为 Accepted；ADR-015/016 的实施参数由 V1.0 定稿采纳；本文不替代 ADR。
 -   PENDING
     只能在取得明确决策或技术验证证据后关闭；不得为了通过检查而擅自批准。

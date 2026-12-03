@@ -26,9 +26,8 @@ export interface ChatMessage {
 }
 
 /**
- * 侧栏会话仍是浏览器本地暂存，便于保留仅检索模式的历史。
- * serverId 非空表示该本地会话已在 POST /api/conversations 创建了服务端会话，
- * 后续生成消息通过 /api/chat/stream 持久化。
+ * 侧栏合并浏览器本地的仅检索会话和服务端持久化的生成会话。
+ * serverId 非空表示该会话在 POST /api/conversations 创建，消息与引用可从服务端恢复。
  */
 export interface Conversation {
   id: string
@@ -42,6 +41,8 @@ export interface Conversation {
   serverId?: string
   /** 创建服务端会话时选择的知识库；后续生成不能切换到其他 KB。 */
   serverKnowledgeBaseId?: string
+  /** 已从服务端读取完整消息/Citation 快照，避免空会话重复加载。 */
+  serverHistoryLoaded?: boolean
 }
 
 /** GET /api/conversations 返回项；tenantId/userId 是开发期上下文，不是认证身份。 */

@@ -1,5 +1,7 @@
 # 前端工程规范与前后端接口契约
 
+> **2026-12-03 说明：** V1.0 需求与接口契约以 [`../requirements/V1.0-final-baseline.md`](../requirements/V1.0-final-baseline.md) 为准。本文部分“前端现状”段落观察于认证 P0 之前（如“无路由守卫/tenant store 为开发上下文”），已不代表当前实现；当前实现状态以 [`../architecture/README.md`](../architecture/README.md) 和源码为准。本文保留工程规范、DTO 转换与 SSE 解析约定的参考价值。
+
 > 依据：本次读取的 `frontend/README.md`、`frontend/src/api/`、`types/`、`stores/`、`router/`、`views/`、`components/`、`utils/`，以及当前后端 Controller、DTO、Service、异常处理器和 `application.yml`。状态判断以 `frontend/src/api/registry.ts` 为前端唯一接口状态来源，并用后端当前源码核实。本文描述当前工作树观察结果；Mapper/Entity 存在不代表对应 HTTP API 已实现。
 
 ## 1. 前端现状与目录职责
@@ -63,11 +65,10 @@
 
 | Key | 前端预留方法与路径 | 页面 |
 | --- | --- | --- |
-| `conversation.delete` | DELETE `/api/conversations/{id}` | AI 对话；页面当前只删本地记录，服务端会话保留 |
 | `evaluation.run/list` | POST/GET `/api/evaluations` | 评估 |
 | `dashboard.stats` | GET `/api/dashboard/stats` | Dashboard |
 
-认证、租户/成员/KB 成员、用户管理接口已于 V1.0 P0 落地并移入已实现清单。
+认证、租户/成员/KB 成员、用户管理接口已于 V1.0 P0 落地并移入已实现清单。会话改名/删除接口（`conversation.rename` PATCH、`conversation.delete` DELETE `/api/conversations/{id}`）已于 2026-12-03 按 FR-CHAT-02 落地并移入已实现清单：删除为逻辑删除、幂等 204、仅本人会话、写 `CHAT_SESSION_DELETE` 审计；改名为 title 1..255 的 PATCH。前端 ChatView 侧栏已接入服务端改名与删除。
 
 ## 5. 请求与响应数据规范
 
@@ -144,7 +145,7 @@ Conversation/Chat 相关 DTO（`ConversationResponse`、`ConversationDetailRespo
 以下是基于页面依赖的建议，不是已批准的产品路线：
 
 1. 基础 DTO、错误响应和健康信息已实现；知识库接口已实现，认证前 tenantId 仍为开发输入。
-2. KnowledgeBase、FileObject、Document、DocumentVersion 元数据接口已实现；解析→切片→向量索引链路由 `processing_task` + `DocumentProcessingWorker` 落地，参数与一致性策略见 ADR-015/ADR-016（Proposed，待压测复核）。
+2. KnowledgeBase、FileObject、Document、DocumentVersion 元数据接口已实现；解析→切片→向量索引链路由 `processing_task` + `DocumentProcessingWorker` 落地，参数与一致性策略见 ADR-015/ADR-016（已定稿，压测属于实施后验证）。
 3. 按文档分页列出切片、删除/停用与重新索引已实现，切片管理不再依赖相似度检索结果；检索侧以 MySQL `chunk_vector.index_status=INDEXED` 为门禁。
 4. ✅ 对话生成 SSE、会话/消息/引用持久化已实现并通过真实 MySQL/Qdrant/Ollama 验证；侧栏历史仍为 localStorage，服务端会话删除与保留策略仍 PENDING。
 5. 评估任务与历史；Dashboard 统计依赖前述真实业务数据。
@@ -224,7 +225,7 @@ Conversation/Chat 相关 DTO（`ConversationResponse`、`ConversationDetailRespo
 - `ChunkDeleteResponse`：`{id,indexRemoved,chunkRowDeleted,retainedForCitations,cleanupScheduled}`。删除顺序是先让索引状态失效（检索立刻停止命中），再删 Qdrant 点，最后清理文本行；被 `citation` 引用的切片只停用索引、保留正文，此时 `chunkRowDeleted=false`、`retainedForCitations>0`。Qdrant 未确认删除时 `indexRemoved=false`、`cleanupScheduled=true`，同时登记 `DELETE_CHUNK_INDEX` 任务由 Worker 重试。
 - `chunk.reindex` 只登记 `INDEX_CHUNK` 任务，不同步调用 embedding，前端需提示“稍后刷新查看状态”。
 - 切片 ID 由 `UUID.nameUUIDFromBytes(documentVersionId + "#" + chunkIndex)` 确定性生成，且等于 Qdrant 点 ID，因此重复处理不会产生第二份切片。
-- 检索侧 `POST /api/vector/search` 现在经过 `RetrievalGate`：以 MySQL 为准丢弃 `INDEX_NOT_READY`、`CHUNK_MISSING`、`VERSION_UNAVAILABLE`、`NOT_ACTIVE_VERSION`、`DOCUMENT_DELETED`，Qdrant 残留点不会回流到结果；没有 chunk 关联的旧 `/api/vector/add` 点保持透传，不会被误删。注意 `NOT_ACTIVE_VERSION` 仅在文档已设置 `active_version_id` 时才判定，从未激活过的文档其已索引版本仍会出现在结果里；前端「检索门禁」文案里的「活动版本」应按此口径理解。
+- 检索侧 `POST /api/vector/search` 必须提交 `knowledgeBaseId`；服务端按当前 Principal 重新检查 KB VIEWER 权限并在 Qdrant 侧过滤 tenant+KB。所有候选必须能关联 MySQL Chunk/Version/Document 和 INDEXED 状态；无 chunk 关联的旧向量、已删除文档、非活动版本和残留向量一律丢弃。没有活动版本的文档也不会参与检索。
 
 ### 当前前端字段差异
 

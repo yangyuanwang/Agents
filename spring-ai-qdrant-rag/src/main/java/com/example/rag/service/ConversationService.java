@@ -35,11 +35,14 @@ import java.util.UUID;
 public class ConversationService {
 
     public static final String SESSION_ACTIVE = "ACTIVE";
+    public static final String SESSION_DELETED = "DELETED";
     public static final String ROLE_USER = "USER";
     public static final String ROLE_ASSISTANT = "ASSISTANT";
     public static final String MESSAGE_COMPLETED = "COMPLETED";
 
     private static final int TITLE_MAX = 255;
+    private static final int TITLE_FROM_QUESTION_MAX = 50;
+    private static final String DEFAULT_TITLE = "新会话";
     private static final int MODEL_NAME_MAX = 160;
     private static final int ERROR_CODE_MAX = 64;
     private static final int SOURCE_LOCATOR_MAX = 512;
@@ -48,13 +51,15 @@ public class ConversationService {
     private final ChatMessageMapper messages;
     private final CitationMapper citations;
     private final AccessControlService access;
+    private final AuditLogService auditLog;
 
     public ConversationService(ChatSessionMapper sessions, ChatMessageMapper messages, CitationMapper citations,
-                               AccessControlService access) {
+                               AccessControlService access, AuditLogService auditLog) {
         this.sessions = sessions;
         this.messages = messages;
         this.citations = citations;
         this.access = access;
+        this.auditLog = auditLog;
     }
 
     /** 引用落库草稿：ID 全部来自真实检索命中并经 MySQL 门禁校验。 */
@@ -120,6 +125,48 @@ public class ConversationService {
     }
 
     /**
+     * 逻辑删除会话（FR-CHAT-02）：写 status=DELETED + deleted_at，立即对查询/详情不可见。
+     *
+     * <p>鉴权与幂等：仅按 (id, tenantId, userId) 命中本人会话；不属于本人或跨租户一律 404，
+     * 避免越权与资源枚举；命中本人但已删除则直接返回（幂等 204，不重复写审计）。</p>
+     */
+    @Transactional
+    public void delete(UUID sessionId, UUID userId, UUID tenantId) {
+        ChatSessionEntity session = sessions.selectOne(new LambdaQueryWrapper<ChatSessionEntity>()
+                .eq(ChatSessionEntity::getId, sessionId)
+                .eq(ChatSessionEntity::getTenantId, tenantId)
+                .eq(ChatSessionEntity::getUserId, userId));
+        if (session == null) {
+            throw notFound("Conversation not found");
+        }
+        if (SESSION_DELETED.equals(session.getStatus()) || session.getDeletedAt() != null) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        session.setStatus(SESSION_DELETED);
+        session.setDeletedAt(now);
+        session.setUpdatedAt(now);
+        sessions.updateById(session);
+        auditLog.record(userId, tenantId, "CHAT_SESSION_DELETE", "CHAT_SESSION", sessionId, java.util.Map.of());
+    }
+
+    /**
+     * 会话改名（FR-CHAT-02）：标题 1..255，仅本人可见的 ACTIVE 会话可改。
+     * 参数校验以 Controller 的 @Valid 为准，此处防御性 trim 并复用归属鉴权。
+     */
+    @Transactional
+    public ConversationResponse rename(UUID sessionId, UUID userId, UUID tenantId, String title) {
+        ChatSessionEntity session = requireAccessible(sessionId, tenantId, userId);
+        String normalized = title == null ? "" : title.trim();
+        if (normalized.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Title must not be blank");
+        }
+        session.setTitle(abbreviate(normalized, TITLE_MAX));
+        touch(session, LocalDateTime.now());
+        return response(session);
+    }
+
+    /**
      * 每次访问都重新校验当前身份：会话归属、ACTIVE TenantMember、KB 授权（VIEWER+）。
      * 任一不满足统一返回 404，避免向调用方泄露其他租户/用户是否拥有该会话。
      */
@@ -150,6 +197,10 @@ public class ConversationService {
         message.setCreatedAt(now);
         message.setCompletedAt(now);
         messages.insert(message);
+        // FR-CHAT-02：会话标题默认取首条问题前 50 字；仅在仍为默认标题时覆盖，尊重创建时显式指定的标题。
+        if (DEFAULT_TITLE.equals(session.getTitle())) {
+            session.setTitle(abbreviate(content.trim(), TITLE_FROM_QUESTION_MAX));
+        }
         touch(session, now);
         return message;
     }
@@ -233,7 +284,7 @@ public class ConversationService {
     }
 
     private String normalizeTitle(String title) {
-        if (title == null || title.isBlank()) return "新会话";
+        if (title == null || title.isBlank()) return DEFAULT_TITLE;
         String trimmed = title.trim();
         return trimmed.length() <= TITLE_MAX ? trimmed : trimmed.substring(0, TITLE_MAX);
     }

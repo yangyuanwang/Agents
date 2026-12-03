@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.IntConsumer;
 
 /**
  * MySQL 切片与 Qdrant 向量索引的写入与删除（ADR-004/006，一致性策略见 ADR-016）。
@@ -36,6 +37,7 @@ public class ChunkIndexService {
     public static final String PENDING = "PENDING";
     public static final String INDEXED = "INDEXED";
     public static final String FAILED = "FAILED";
+    public static final int EMBEDDING_BATCH_SIZE = 16;
     public static final String DELETED = "DELETED";
     /** 已停用：保留 MySQL 文本供审计，但检索门禁会拒绝该 chunk。 */
     public static final String DISABLED = "DISABLED";
@@ -46,7 +48,6 @@ public class ChunkIndexService {
     }
 
     private static final Logger log = LoggerFactory.getLogger(ChunkIndexService.class);
-    private static final int EMBED_BATCH = 16;
 
     private final ChunkMapper chunks;
     private final ChunkVectorMapper chunkVectors;
@@ -87,6 +88,15 @@ public class ChunkIndexService {
         }
     }
 
+    /** Lease-fenced PENDING write used by workers; stale attempts cannot regress INDEXED rows. */
+    public void markPending(UUID profileId, List<Indexable> items, UUID taskId, String leaseOwner, Runnable leaseFence) {
+        for (Indexable item : items) {
+            leaseFence.run();
+            chunkVectors.markPendingForTask(profileId, item.id(), taskId, leaseOwner, LocalDateTime.now());
+            leaseFence.run();
+        }
+    }
+
     /**
      * 分批 embedding + upsert。已经是 INDEXED 的切片直接跳过，所以任务重试只补失败的部分。
      *
@@ -94,6 +104,23 @@ public class ChunkIndexService {
      */
     public int index(EmbeddingProfileEntity profile, DocumentVersionEntity version, DocumentEntity document,
                      List<Indexable> items) {
+        return index(profile, version, document, items, () -> { });
+    }
+
+    /** A lease fence brackets every external upsert and its MySQL status commit. */
+    public int index(EmbeddingProfileEntity profile, DocumentVersionEntity version, DocumentEntity document,
+                     List<Indexable> items, Runnable leaseFence) {
+        return index(profile, version, document, items, leaseFence, ignored -> { });
+    }
+
+    public int index(EmbeddingProfileEntity profile, DocumentVersionEntity version, DocumentEntity document,
+                     List<Indexable> items, Runnable leaseFence, IntConsumer progressReporter) {
+        return index(profile, version, document, items, leaseFence, progressReporter, null, null);
+    }
+
+    public int index(EmbeddingProfileEntity profile, DocumentVersionEntity version, DocumentEntity document,
+                     List<Indexable> items, Runnable leaseFence, IntConsumer progressReporter,
+                     UUID taskId, String leaseOwner) {
         List<Indexable> pending = new ArrayList<>();
         for (Indexable item : items) {
             ChunkVectorEntity existing = chunkVectors.selectByCompositeId(item.id(), profile.getId());
@@ -106,8 +133,9 @@ public class ChunkIndexService {
             return 0;
         }
         int written = 0;
-        for (int from = 0; from < pending.size(); from += EMBED_BATCH) {
-            List<Indexable> batch = pending.subList(from, Math.min(from + EMBED_BATCH, pending.size()));
+        for (int from = 0; from < pending.size(); from += EMBEDDING_BATCH_SIZE) {
+            leaseFence.run();
+            List<Indexable> batch = pending.subList(from, Math.min(from + EMBEDDING_BATCH_SIZE, pending.size()));
             List<Document> documents = new ArrayList<>(batch.size());
             for (Indexable item : batch) {
                 documents.add(Document.builder()
@@ -119,13 +147,17 @@ public class ChunkIndexService {
             try {
                 vectorStore.add(documents);
             } catch (RuntimeException e) {
-                markBatchFailure(profile.getId(), batch, e);
+                if (e instanceof ProcessingTaskService.LeaseLostException) throw e;
+                leaseFence.run();
+                markBatchFailure(profile.getId(), batch, e, taskId, leaseOwner, leaseFence);
                 throw new ProcessingException("EMBEDDING_FAILED",
                         "Embedding/indexing failed at chunk index " + batch.get(0).chunkIndex()
                                 + " (" + batch.size() + " chunks in batch): " + safeMessage(e), e);
             }
-            markBatchIndexed(profile.getId(), batch);
+            leaseFence.run();
+            markBatchIndexed(profile.getId(), batch, taskId, leaseOwner, leaseFence);
             written += batch.size();
+            progressReporter.accept(Math.min(100, written * 100 / pending.size()));
         }
         return written;
     }
@@ -147,9 +179,15 @@ public class ChunkIndexService {
      */
     @Transactional
     public DeleteOutcome deleteChunksCompletely(List<UUID> chunkIds) {
+        return deleteChunksCompletely(chunkIds, () -> { });
+    }
+
+    @Transactional
+    public DeleteOutcome deleteChunksCompletely(List<UUID> chunkIds, Runnable leaseFence) {
         if (chunkIds == null || chunkIds.isEmpty()) return new DeleteOutcome(0, 0, 0, false);
-        boolean cleaned = deleteIndexForChunks(chunkIds);
+        boolean cleaned = deleteIndexForChunks(chunkIds, leaseFence);
         if (!cleaned) return new DeleteOutcome(chunkIds.size(), 0, 0, true);
+        leaseFence.run();
         List<UUID> cited = chunks.selectCitedChunkIds(chunkIds);
         List<UUID> deletable = new ArrayList<>();
         for (UUID id : chunkIds) {
@@ -180,18 +218,27 @@ public class ChunkIndexService {
      */
     @Transactional
     public boolean deleteIndexForChunks(List<UUID> chunkIds) {
+        return deleteIndexForChunks(chunkIds, () -> { });
+    }
+
+    @Transactional
+    public boolean deleteIndexForChunks(List<UUID> chunkIds, Runnable leaseFence) {
         if (chunkIds == null || chunkIds.isEmpty()) return true;
         boolean allDeleted = true;
         for (int from = 0; from < chunkIds.size(); from += 100) {
             List<UUID> batch = chunkIds.subList(from, Math.min(from + 100, chunkIds.size()));
+            leaseFence.run();
             List<String> pointIds = new ArrayList<>(batch.size());
             for (UUID id : batch) pointIds.add(id.toString());
             try {
                 vectorStore.delete(pointIds);
             } catch (RuntimeException e) {
+                if (e instanceof ProcessingTaskService.LeaseLostException) throw e;
+                leaseFence.run();
                 allDeleted = false;
                 log.warn("Qdrant 批量删除 {} 个 point 失败：{}", pointIds.size(), safeMessage(e));
             }
+            leaseFence.run();
         }
         LocalDateTime now = LocalDateTime.now();
         chunkVectors.updateStatusAnyProfile(chunkIds, DELETED, now, null, now);
@@ -249,17 +296,33 @@ public class ChunkIndexService {
     }
 
     /** 正常路径下 markPending 已建好行，一条 UPDATE 即可；行数不符说明有缺失，退回逐条 upsert。 */
-    private void markBatchIndexed(UUID profileId, List<Indexable> batch) {
+    private void markBatchIndexed(UUID profileId, List<Indexable> batch, UUID taskId, String leaseOwner,
+                                  Runnable leaseFence) {
         List<UUID> ids = ids(batch);
         LocalDateTime now = LocalDateTime.now();
-        int updated = chunkVectors.updateStatusByChunkIds(profileId, ids, INDEXED, now, null, now);
+        int updated = taskId == null
+                ? chunkVectors.updateStatusByChunkIds(profileId, ids, INDEXED, now, null, now)
+                : chunkVectors.updateStatusByChunkIdsForTask(profileId, ids, INDEXED, now, null, now, taskId, leaseOwner, now);
         if (updated < ids.size()) {
+            if (taskId != null) {
+                leaseFence.run();
+                throw new ProcessingException("CHUNK_STATE_WRITE_INCOMPLETE",
+                        "Could not update all chunk index states under the current worker lease");
+            }
             for (UUID id : ids) upsert(profileId, id, INDEXED, null);
         }
     }
 
-    private void markBatchFailure(UUID profileId, List<Indexable> batch, RuntimeException cause) {
+    private void markBatchFailure(UUID profileId, List<Indexable> batch, RuntimeException cause,
+                                  UUID taskId, String leaseOwner, Runnable leaseFence) {
         try {
+            if (taskId != null) {
+                LocalDateTime now = LocalDateTime.now();
+                int updated = chunkVectors.updateStatusByChunkIdsForTask(profileId, ids(batch), FAILED, null,
+                        abbreviate(cause.getClass().getSimpleName(), 64), now, taskId, leaseOwner, now);
+                if (updated < batch.size()) leaseFence.run();
+                return;
+            }
             for (Indexable item : batch) {
                 upsert(profileId, item.id(), FAILED, abbreviate(cause.getClass().getSimpleName(), 64));
             }

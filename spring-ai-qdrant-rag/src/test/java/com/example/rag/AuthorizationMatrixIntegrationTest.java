@@ -52,7 +52,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * S1-03 route authorization evidence. Each protected API mapping is exercised anonymously;
- * management and tenant/KB resource boundaries are then tested against isolated V4 schemas.
+ * management and tenant/KB resource boundaries are then tested against isolated current-schema fixtures.
  */
 @SpringBootTest(properties = {
         "spring.autoconfigure.exclude=org.springframework.ai.vectorstore.qdrant.autoconfigure.QdrantVectorStoreAutoConfiguration",
@@ -84,7 +84,7 @@ class AuthorizationMatrixIntegrationTest {
         if (isolatedDatabase == null) {
             try {
                 isolatedDatabase = TestDatabase.create("s1_03_acl_");
-                isolatedDatabase.applyV4Snapshot();
+                isolatedDatabase.applyCurrentSnapshot();
                 isolatedDatabase.flyway().baseline();
             } catch (Exception e) {
                 throw new IllegalStateException("Could not prepare isolated S1-03 authorization schema", e);

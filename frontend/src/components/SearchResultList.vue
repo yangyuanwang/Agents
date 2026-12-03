@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { readAuthorizedChunkSource } from '@/api/document'
 
 import { formatScore, questionKeywords, readableMetadata, truncate } from '@/utils/format'
 import type { VectorSearchResult } from '@/types/vector'
@@ -39,6 +41,19 @@ function scoreColor(score: number): string {
   }
   return '#94a3b8'
 }
+
+async function openSource(item: VectorSearchResult) {
+  const kb = String(item.metadata?.knowledgeBaseId ?? '')
+  const documentId = String(item.metadata?.documentId ?? '')
+  const versionId = String(item.metadata?.documentVersionId ?? '')
+  const chunkId = String(item.metadata?.chunkId ?? item.id)
+  try {
+    const source = await readAuthorizedChunkSource(kb, documentId, versionId, chunkId)
+    await ElMessageBox.alert(source.content, '实时授权的原文', { confirmButtonText: '关闭', customClass: 'source-content-dialog' })
+  } catch {
+    ElMessage.error('当前没有原文访问权限，或该来源已删除/失效')
+  }
+}
 </script>
 
 <template>
@@ -64,6 +79,7 @@ function scoreColor(score: number): string {
       </div>
 
       <div class="result-item__content">{{ truncate(item.content, 420) }}</div>
+      <el-button v-if="item.metadata?.knowledgeBaseId && item.metadata?.documentId && item.metadata?.documentVersionId" text type="primary" size="small" @click="openSource(item)">重新授权查看原文</el-button>
 
       <div v-if="item.meta.length" class="result-item__meta">
         <el-tag v-for="[key, value] in item.meta" :key="key" size="small" type="info" effect="plain">

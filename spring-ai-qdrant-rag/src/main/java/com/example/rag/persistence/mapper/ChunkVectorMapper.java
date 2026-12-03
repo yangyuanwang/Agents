@@ -44,6 +44,16 @@ public interface ChunkVectorMapper {
                                @Param("indexStatus") String indexStatus, @Param("lastIndexedAt") java.time.LocalDateTime lastIndexedAt,
                                @Param("lastErrorCode") String lastErrorCode, @Param("updatedAt") java.time.LocalDateTime updatedAt);
 
+    int updateStatusByChunkIdsForTask(@Param("profileId") UUID profileId, @Param("chunkIds") List<UUID> chunkIds,
+                                      @Param("indexStatus") String indexStatus, @Param("lastIndexedAt") java.time.LocalDateTime lastIndexedAt,
+                                      @Param("lastErrorCode") String lastErrorCode, @Param("updatedAt") java.time.LocalDateTime updatedAt,
+                                      @Param("taskId") UUID taskId, @Param("owner") String owner,
+                                      @Param("now") java.time.LocalDateTime now);
+
+    int markPendingForTask(@Param("profileId") UUID profileId, @Param("chunkId") UUID chunkId,
+                           @Param("taskId") UUID taskId, @Param("owner") String owner,
+                           @Param("now") java.time.LocalDateTime now);
+
     /** 文档级清理用：不区分 profile，把该批 chunk 的所有索引记录一起改状态。 */
     @Update("<script>UPDATE chunk_vector SET index_status=#{indexStatus},last_indexed_at=#{lastIndexedAt},"
             + "last_error_code=#{lastErrorCode},updated_at=#{updatedAt} WHERE chunk_id IN "

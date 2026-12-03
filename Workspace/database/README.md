@@ -2,20 +2,22 @@
 
 ## 当前状态
 
-- 当前基准：V4 结构快照包含 18 张业务表；迁移源码为 V2 SQL、V3 Java、V4 SQL。schema 快照用于新库导入，不是可重复执行的 Flyway migration。
+- 当前基准：V4 是既有升级起点；增量迁移为 V5–V9。`schema-mysql.sql` 是累计到 V9 的当前快照（19 张业务表），仅用于新库导入并显式 baseline 9，不是可重复执行的 Flyway migration。
 - 初始化/升级步骤见 [`flyway-bootstrap.md`](flyway-bootstrap.md)；历史 V3 部署记录见 [`schema-deployment-report.md`](schema-deployment-report.md)。
 - 基准结构：[`schema-mysql.sql`](schema-mysql.sql)；静态核验：[`database-current-state-audit.md`](database-current-state-audit.md)。
 - UUID 存储决策：[`../decisions/ADR-014-uuid-char-storage.md`](../decisions/ADR-014-uuid-char-storage.md)。
 - Flyway V3 保留现有 UUID 值并重建相关索引和外键；历史部署报告记录了 V3 实施结果。当前运行环境的实际 `flyway_schema_history` 仍需按目标环境只读核验。
 - V4（AUTH-01/TEN-01/ACL-01 配套）：`user` 增加账号安全列（force_password_change/failed_login_count/locked_until/system_role）、`tenant` 增加 `slug` 唯一键、`tenant_member` 增加邀请列（invited_by/invitation_token_hash/invitation_expires_at）、新增 `auth_refresh_token` 表（refresh 令牌仅存 SHA-256 哈希）。基准 SQL 已同步。
+- S2 增量迁移位于 V5–V9：V5 增加并回填 `file_object.ref_count`；V6 增加任务取消审计字段；V7 新增物理删除后的唯一 `STORAGE_BYTES` 释放事实；V8 以生成列唯一约束保证每个资源至多一个 QUEUED/RUNNING 任务；V9 增加受租约保护的持久化任务进度。迁移文件已在仓库定义；目标环境是否执行以 `flyway_schema_history` 只读核验为准（本机开发库当前为 V9），不得据文档推断测试/生产已升级。
+- V1.0 定稿后的 V10–V15 增量设计见 [`../design/schema-plan.md`](../design/schema-plan.md) 与 [`../requirements/V1.0-final-baseline.md`](../requirements/V1.0-final-baseline.md) 第 7 节；尚未生成或执行 DDL。
 ## 权威文档（只保留三个主文档）
 
 1.  [`logical-model.md`](logical-model.md)：17 个逻辑实体、ER
     关系、业务边界及逻辑模型决策。
 2.  [`physical-design.md`](physical-design.md)：17
     个实体的字段、类型建议、主键/唯一键/复合外键/索引、状态、并发与生命周期。**当前唯一物理设计正文。**
-3.  [`design-decisions.md`](design-decisions.md)：已确认决策和仍然
-    PENDING 的事项索引；不重复维护字段表。
+3.  [`design-decisions.md`](design-decisions.md)：已确认决策与
+    技术验证事项索引；业务 PENDING 已由 V1.0 定稿关闭，不重复维护字段表。
 
 ## 历史评审资料
 

@@ -1,15 +1,14 @@
--- V4 schema snapshot for provisioning a new Agent/RAG database.
+-- Current cumulative schema snapshot through Flyway V9 for provisioning a new Agent/RAG database.
 -- This is not a Flyway migration and must not be applied to an existing database.
--- After importing this snapshot, explicitly create Flyway baseline version 4.
--- Target MySQL 8.0.16+; tested against local MySQL 8.0.29.
+-- After importing this snapshot, explicitly create Flyway baseline version 9.
+-- Target MySQL 8.0.16+; cumulative V5-V9 additions require isolated migration validation before release.
 -- Database `rag` is the target. DDL statements are not repeatable; do not rerun on a populated schema.
 -- Charset/collation utf8mb4 / utf8mb4_0900_ai_ci; engine InnoDB.
 -- UUID CHAR(36) in canonical RFC 4122 text format.
 CREATE DATABASE IF NOT EXISTS `rag` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 USE `rag`;
--- V4 target schema snapshot; this file is not a Flyway migration.
+-- Cumulative target schema snapshot through V9; this file is not a Flyway migration.
 -- Conditional target: MySQL 8.0.16+ InnoDB, utf8mb4 / utf8mb4_0900_ai_ci.
--- This draft is intentionally blocked pending physical choices listed in ddl-validation-report.md.
 -- UUID values are CHAR(36) CHARACTER SET ascii COLLATE ascii_bin in canonical lowercase RFC 4122 format.
 SET NAMES utf8mb4;
 
@@ -95,11 +94,21 @@ CREATE TABLE knowledge_base_member (
 CREATE TABLE file_object (
  id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, tenant_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, storage_key VARCHAR(512) NOT NULL,
  sha256 BINARY(32) NOT NULL, byte_size BIGINT UNSIGNED NOT NULL, media_type VARCHAR(127) NOT NULL,
- storage_status VARCHAR(24) NOT NULL, created_at DATETIME(3) NOT NULL, updated_at DATETIME(3) NOT NULL,
+   storage_status VARCHAR(24) NOT NULL, ref_count INT NOT NULL DEFAULT 0, created_at DATETIME(3) NOT NULL, updated_at DATETIME(3) NOT NULL,
  delete_requested_at DATETIME(3) NULL, deleted_at DATETIME(3) NULL,
  PRIMARY KEY(id), UNIQUE KEY uq_file_tenant_id(tenant_id,id), UNIQUE KEY uq_file_tenant_sha(tenant_id,sha256), UNIQUE KEY uq_file_storage_key(storage_key),
- KEY ix_file_cleanup(storage_status,updated_at),
+   KEY ix_file_cleanup(storage_status,updated_at), KEY ix_file_object_cleanup(storage_status,ref_count,updated_at), CHECK (ref_count >= 0),
  CONSTRAINT fk_file_tenant FOREIGN KEY(tenant_id) REFERENCES tenant(id) ON DELETE RESTRICT ON UPDATE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE file_storage_release_fact (
+ id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ tenant_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ file_object_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ released_bytes BIGINT UNSIGNED NOT NULL, fact_type VARCHAR(32) NOT NULL, created_at DATETIME(3) NOT NULL,
+ PRIMARY KEY(id), UNIQUE KEY uq_storage_release_file(file_object_id), KEY ix_storage_release_tenant_created(tenant_id,created_at),
+ CONSTRAINT fk_storage_release_tenant FOREIGN KEY(tenant_id) REFERENCES tenant(id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+ CONSTRAINT fk_storage_release_file FOREIGN KEY(file_object_id) REFERENCES file_object(id) ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE document (
@@ -129,14 +138,19 @@ ALTER TABLE document ADD CONSTRAINT fk_doc_active_version FOREIGN KEY(id,active_
 
 CREATE TABLE processing_task (
  id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, tenant_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, resource_type VARCHAR(32) NOT NULL, resource_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
- task_type VARCHAR(32) NOT NULL, status VARCHAR(24) NOT NULL, stage VARCHAR(32) NULL, priority SMALLINT NOT NULL DEFAULT 0,
+ task_type VARCHAR(32) NOT NULL, status VARCHAR(24) NOT NULL, stage VARCHAR(32) NULL,
+ progress_percent TINYINT UNSIGNED NOT NULL DEFAULT 0,
+ active_resource_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin GENERATED ALWAYS AS (CASE WHEN status IN ('QUEUED','RUNNING') THEN resource_id ELSE NULL END) STORED,
+ cancel_requested TINYINT NOT NULL DEFAULT 0,
+ cancel_requested_by CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL, cancel_requested_at DATETIME(3) NULL, cancel_reason VARCHAR(500) NULL, priority SMALLINT NOT NULL DEFAULT 0,
  available_at DATETIME(3) NOT NULL, lease_owner VARCHAR(128) NULL, lease_expires_at DATETIME(3) NULL, heartbeat_at DATETIME(3) NULL,
  attempt_count INT UNSIGNED NOT NULL DEFAULT 0, max_attempts INT UNSIGNED NULL, checkpoint JSON NULL,
  error_code VARCHAR(64) NULL, error_message VARCHAR(1000) NULL, created_by CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
  created_at DATETIME(3) NOT NULL, started_at DATETIME(3) NULL, completed_at DATETIME(3) NULL, updated_at DATETIME(3) NOT NULL,
- PRIMARY KEY(id), KEY ix_task_claim(status,available_at,lease_expires_at,priority), KEY ix_task_tenant_status_created(tenant_id,status,created_at),
+ PRIMARY KEY(id), UNIQUE KEY uq_task_active_resource(resource_type,active_resource_id), KEY ix_task_claim(status,available_at,lease_expires_at,priority), KEY ix_task_tenant_status_created(tenant_id,status,created_at), KEY ix_task_cancel(status,cancel_requested,lease_expires_at), CHECK (progress_percent BETWEEN 0 AND 100),
  CONSTRAINT fk_task_tenant FOREIGN KEY(tenant_id) REFERENCES tenant(id) ON DELETE RESTRICT ON UPDATE RESTRICT,
- CONSTRAINT fk_task_creator FOREIGN KEY(created_by) REFERENCES `user`(id) ON DELETE RESTRICT ON UPDATE RESTRICT
+ CONSTRAINT fk_task_creator FOREIGN KEY(created_by) REFERENCES `user`(id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+ CONSTRAINT fk_task_cancel_actor FOREIGN KEY(cancel_requested_by) REFERENCES `user`(id) ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE chunk (

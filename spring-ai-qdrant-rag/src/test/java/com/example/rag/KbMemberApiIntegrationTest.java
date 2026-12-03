@@ -70,7 +70,7 @@ class KbMemberApiIntegrationTest {
         if (isolatedDatabase == null) {
             try {
                 isolatedDatabase = TestDatabase.create("s1_03_kb_");
-                isolatedDatabase.applyV4Snapshot();
+                isolatedDatabase.applyCurrentSnapshot();
                 isolatedDatabase.flyway().baseline();
             } catch (Exception e) {
                 throw new IllegalStateException("Could not prepare isolated S1-03 KB schema", e);

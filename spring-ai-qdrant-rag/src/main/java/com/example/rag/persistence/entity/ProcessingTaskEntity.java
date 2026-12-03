@@ -20,6 +20,16 @@ public class ProcessingTaskEntity {
     private String status;
     @TableField("stage")
     private String stage;
+    @TableField("progress_percent")
+    private Integer progressPercent;
+    @TableField("cancel_requested")
+    private Boolean cancelRequested;
+    @TableField("cancel_requested_by")
+    private UUID cancelRequestedBy;
+    @TableField("cancel_requested_at")
+    private LocalDateTime cancelRequestedAt;
+    @TableField("cancel_reason")
+    private String cancelReason;
     @TableField("priority")
     private Integer priority;
     @TableField("available_at")
@@ -69,6 +79,16 @@ public class ProcessingTaskEntity {
 
     public String getStage() { return stage; }
     public void setStage(String stage) { this.stage = stage; }
+    public Integer getProgressPercent() { return progressPercent; }
+    public void setProgressPercent(Integer value) { this.progressPercent = value; }
+    public Boolean getCancelRequested() { return cancelRequested; }
+    public void setCancelRequested(Boolean value) { this.cancelRequested = value; }
+    public UUID getCancelRequestedBy() { return cancelRequestedBy; }
+    public void setCancelRequestedBy(UUID value) { this.cancelRequestedBy = value; }
+    public LocalDateTime getCancelRequestedAt() { return cancelRequestedAt; }
+    public void setCancelRequestedAt(LocalDateTime value) { this.cancelRequestedAt = value; }
+    public String getCancelReason() { return cancelReason; }
+    public void setCancelReason(String value) { this.cancelReason = value; }
 
     public Integer getPriority() { return priority; }
     public void setPriority(Integer priority) { this.priority = priority; }

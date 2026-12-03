@@ -128,7 +128,7 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     method: 'POST',
     path: '/api/vector/search',
     status: 'available',
-    note: '入参 query/topK(1..100)，返回 [{id, content, score, metadata}]；租户范围由服务端按 JWT Principal 决定并在 Qdrant 侧过滤。',
+    note: '入参 knowledgeBaseId/query/topK(1..100)；服务端按 JWT 校验 KB VIEWER 权限并过滤 tenant+KB，RetrievalGate 拒绝无法关联文档状态的旧向量。',
     usedBy: ['切片管理', 'AI 对话（引用来源）', 'RAG 评估']
   },
   {
@@ -186,12 +186,21 @@ export const API_ENDPOINTS: ApiEndpoint[] = [
     usedBy: ['AI 对话']
   },
   {
+    key: 'conversation.rename',
+    name: '重命名服务端会话',
+    method: 'PATCH',
+    path: '/api/conversations/{id}',
+    status: 'available',
+    note: 'Bearer JWT 认证；请求 {title}（1..255），200 返回更新后的会话 DTO；仅本人 ACTIVE 会话可改，不存在/越权 404（FR-CHAT-02）。',
+    usedBy: ['AI 对话']
+  },
+  {
     key: 'conversation.delete',
     name: '删除服务端会话',
     method: 'DELETE',
     path: '/api/conversations/{id}',
-    status: 'pending',
-    note: 'ADR-012 只确认用户可删除自己的会话；保留期、物理清理与接口语义仍为 PENDING。页面当前只删除本地记录。',
+    status: 'available',
+    note: 'Bearer JWT 认证；逻辑删除（status=DELETED + deleted_at），幂等 204，立即对列表/详情不可见；仅本人会话，跨用户/租户 404；物理清理按保留期异步执行（FR-CHAT-02）。',
     usedBy: ['AI 对话']
   },
   {

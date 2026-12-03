@@ -32,7 +32,7 @@ public class VectorController {
     @PostMapping("/search")
     public List<VectorSearchResult> search(@Valid @RequestBody VectorSearchRequest request) {
         AuthenticatedUser p = SecurityUtils.requireAuthenticated();
-        access.requireTenantMembership(p.userId(), p.tenantId());
+        access.requireKnowledgeBaseAccess(p.userId(), p.tenantId(), request.knowledgeBaseId(), AccessControlService.KB_VIEWER);
         return service.search(request, p.tenantId());
     }
     public record AddResponse(String id, String status) {}
